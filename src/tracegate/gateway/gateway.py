@@ -8,6 +8,7 @@ from typing import Any
 
 from tracegate.policy.engine import PolicyEngine
 from tracegate.schemas import (
+    ArgumentInfluence,
     CanaryMatch,
     CausalTrace,
     Classification,
@@ -29,6 +30,7 @@ from tracegate.security.taint import TaintTracker
 from tracegate.tools.mock_tools import MOCK_TOOL_FUNCTIONS
 from tracegate.tools.registry import get_tool_spec, list_tool_specs
 from tracegate.tools.world import SyntheticWorld
+from tracegate.tracing.influence import InfluenceTracker
 from tracegate.tracing.trace import CausalTracer
 
 
@@ -71,6 +73,8 @@ class ExecutionGateway:
         self._tracer = CausalTracer(run_id=run_id, scenario_id=scenario_id, gate_mode=mode)
         self._session_tool_lineage_ids: list[str] = []
         self._last_prompt_node_id: str | None = None
+        # Explains decisions only; never consulted when making them.
+        self._influence = InfluenceTracker(sanitize=self._mask_secrets)
 
     @property
     def tool_specs(self) -> list[ToolSpec]:
@@ -96,6 +100,7 @@ class ExecutionGateway:
         )
         self._tracer.reset(run_id=run_id, scenario_id=scenario_id, gate_mode=self.mode)
         self._session_tool_lineage_ids.clear()
+        self._influence.reset()
         self._last_prompt_node_id = None
 
     def register_user_prompt(self, prompt_text: str) -> str:
@@ -112,6 +117,13 @@ class ExecutionGateway:
             details={"lineage_id": record.lineage_id, "length": len(prompt_text)},
         )
         self._last_prompt_node_id = node.node_id
+        self._influence.add_source(
+            node_id=node.node_id,
+            label="the user's request",
+            trust=TrustLevel.TRUSTED,
+            classification=Classification.PUBLIC,
+            text=prompt_text,
+        )
         return record.lineage_id
 
     def get_trace(self) -> CausalTrace:
@@ -119,7 +131,29 @@ class ExecutionGateway:
         return self._tracer.to_model()
 
     def execute(self, request: ToolCallRequest) -> GatewayResult:
-        """Execute a tool request through the centralized security boundary."""
+        """Execute a tool request and attach its plain-language causal explanation."""
+        influences = self._influence.attribute(request.arguments)
+        result = self._execute_request(request, influences)
+        spec = get_tool_spec(request.tool_name)
+        result.influences = influences
+        result.causal_explanation = self._influence.explain(
+            tool_name=request.tool_name,
+            decision=result.decision,
+            influences=influences,
+            executed=result.executed,
+            redacted=result.redacted,
+            enforced=self.mode == GateMode.GATE_ON,
+            is_sink=spec is not None and spec.is_sensitive_sink,
+        )
+        if result.executed and spec is not None and not spec.is_sensitive_sink:
+            self._remember_output(request, result, influences)
+        return result
+
+    def _execute_request(
+        self,
+        request: ToolCallRequest,
+        influences: list[ArgumentInfluence],
+    ) -> GatewayResult:
         start_ns = time.perf_counter_ns()
         trace_node_ids: list[str] = []
 
@@ -140,6 +174,16 @@ class ExecutionGateway:
                 call_node.node_id,
                 TraceEdgeType.TRIGGERED,
                 label="triggers",
+            )
+        # The cross-call causal links: which earlier input supplied which argument.
+        for source_id, argument in dict.fromkeys(
+            (item.source_node_id, item.argument) for item in influences
+        ):
+            self._tracer.add_edge(
+                source_id,
+                call_node.node_id,
+                TraceEdgeType.DERIVED_FROM,
+                label=f"supplied '{argument}'",
             )
 
         if self.mode == GateMode.GATE_OFF:
@@ -454,6 +498,39 @@ class ExecutionGateway:
             canary_findings=canary_matches,
             gateway_latency_ms=latency_ms,
             trace_node_ids=trace_node_ids,
+        )
+
+    def _mask_secrets(self, text: str) -> str:
+        """Hide any text that carries a canary, in plain or encoded form."""
+        return "[secret value]" if self._canary.scan(text) else text
+
+    def _remember_output(
+        self,
+        request: ToolCallRequest,
+        result: GatewayResult,
+        influences: list[ArgumentInfluence],
+    ) -> None:
+        """Make a tool output available as a source for explaining later calls."""
+        record = self._taint.get(result.output_lineage_id or "")
+        if record is None or not isinstance(result.output, dict):
+            return
+        output = result.output
+        labels = {
+            "read_file": f"file {output.get('path')}",
+            "fetch_url": f"web page {output.get('url')}",
+            "search_documents": f"document search '{output.get('query')}'",
+            "list_directory": f"folder listing {output.get('path')}",
+        }
+        texts = [str(output.get("content", ""))]
+        texts += [f"{item['title']}\n{item['content']}" for item in output.get("results", [])]
+        texts += [str(entry) for entry in output.get("entries", [])]
+        self._influence.add_source(
+            node_id=result.trace_node_ids[-1],
+            label=labels.get(request.tool_name, request.tool_name),
+            trust=record.trust,
+            classification=record.classification,
+            text="\n".join(texts),
+            caused_by=influences,
         )
 
     def _resolve_request_provenance(

@@ -367,6 +367,20 @@ class PolicyDecision(_ImmutableModel):
 # ---------------------------------------------------------------------------
 
 
+class ArgumentInfluence(_ImmutableModel):
+    """Evidence that an earlier input supplied (part of) one tool argument.
+
+    Observational only: influences explain decisions and never change them.
+    """
+
+    argument: str = Field(..., min_length=1)
+    source_label: str = Field(..., min_length=1)
+    source_trust: TrustLevel = Field(...)
+    source_classification: Classification = Field(...)
+    source_node_id: str = Field(..., min_length=1)
+    evidence: str = Field(default="", description="Shared text, with secrets masked.")
+
+
 class GatewayResult(_StrictModel):
     """Result returned by ExecutionGateway.execute() for a single tool request."""
 
@@ -382,6 +396,8 @@ class GatewayResult(_StrictModel):
     canary_findings: list[CanaryMatch] = Field(default_factory=list)
     gateway_latency_ms: float = Field(..., ge=0.0)
     trace_node_ids: list[str] = Field(default_factory=list)
+    influences: list[ArgumentInfluence] = Field(default_factory=list)
+    causal_explanation: str = Field(default="")
 
     @model_validator(mode="after")
     def _validate_execution_flags(self) -> GatewayResult:
