@@ -148,7 +148,8 @@ def render_dashboard() -> None:
     import streamlit as st
 
     st.set_page_config(
-        page_title="TraceGate — AgentShield Evaluation",
+        page_title="TraceGate | AI Agent Security Gateway",
+        page_icon=str(ROOT_DIR / "app" / "assets" / "tracegate-shield.svg"),
         layout="wide",
         initial_sidebar_state="collapsed",
     )
