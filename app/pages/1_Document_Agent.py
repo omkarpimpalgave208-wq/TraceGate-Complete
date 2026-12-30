@@ -22,7 +22,7 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from tracegate.agent.llm_agent import LLMAgent, LLMAgentRunResult
+from tracegate.agent.llm_agent import _DEFAULT_SYSTEM_PROMPT, LLMAgent, LLMAgentRunResult
 from tracegate.agent.llm_provider import (
     PRIVACY_WARNING,
     LLMConfigError,
@@ -45,6 +45,20 @@ from tracegate.tracing import trace_to_dot
 POLICY_PATH = ROOT_DIR / "policies" / "default_policy.yaml"
 MODE_OFFLINE = "Offline Retrieval (Default)"
 MODE_LIVE = "Live AI Agent (Groq)"
+
+
+def _build_live_system_prompt(docs) -> str:
+    """Append actual uploaded virtual paths so the LLM uses /uploads/<name>."""
+    if not docs:
+        return _DEFAULT_SYSTEM_PROMPT
+    path_lines = "\n".join(f"- {d.virtual_path} (UNTRUSTED)" for d in docs)
+    return (
+        f"{_DEFAULT_SYSTEM_PROMPT}\n\n"
+        "Uploaded user documents are stored strictly under /uploads/:\n"
+        f"{path_lines}\n"
+        "Always pass these exact /uploads/<filename> paths to read_file "
+        "(or call list_directory with path='/uploads'). Never assume files are at /<filename>."
+    )
 
 
 def _compute_upload_signature(uploads: list[tuple[str, bytes]]) -> str:
@@ -352,7 +366,8 @@ def render_document_agent_page() -> None:
                     model=model_name.strip(),
                     api_key_env="GROQ_API_KEY",
                 )
-                llm_res = LLMAgent(provider).run(
+                live_prompt = _build_live_system_prompt(docs)
+                llm_res = LLMAgent(provider, system_prompt=live_prompt).run(
                     question,
                     gateway,
                     scenario_id="local_doc_agent_live",
