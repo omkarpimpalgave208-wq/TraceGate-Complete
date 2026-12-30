@@ -1,6 +1,6 @@
 """Separate Streamlit page: TraceGate Real Local Document Agent.
 
-Supports two execution modes:
+Presentation-layer refinement preserving all existing functionality:
 - Offline Retrieval (Default): deterministic local retrieval (no LLM / offline).
 - Live AI Agent (Groq): optional external LLM via existing LLMAgent and
   OpenAICompatibleProvider, requiring explicit privacy confirmation and
@@ -13,6 +13,7 @@ in GateMode.GATE_ON. Sessions are isolated via st.session_state.
 from __future__ import annotations
 
 import hashlib
+import html
 import os
 import sys
 from pathlib import Path
@@ -45,6 +46,322 @@ from tracegate.tracing import trace_to_dot
 POLICY_PATH = ROOT_DIR / "policies" / "default_policy.yaml"
 MODE_OFFLINE = "Offline Retrieval (Default)"
 MODE_LIVE = "Live AI Agent (Groq)"
+
+
+def _html(block: str) -> str:
+    """Strip leading whitespace and blank lines so CommonMark never parses HTML as code."""
+    return "\n".join(line.strip() for line in block.splitlines() if line.strip())
+
+
+_SIDEBAR_SHIELD_SVG = '<svg width="30" height="30" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="TraceGate Logo"><defs><linearGradient id="tgDocNavShield" x1="4" y1="3" x2="32" y2="33" gradientUnits="userSpaceOnUse"><stop stop-color="#34D399"/><stop offset="1" stop-color="#0EA5E9"/></linearGradient></defs><path d="M18 3L5 8.5V17.4C5 25.1 10.6 31.8 18 33.5C25.4 31.8 31 25.1 31 17.4V8.5L18 3Z" fill="url(#tgDocNavShield)"/><path d="M13 18.2L16.4 21.6L23.5 14.5" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+
+_HERO_GREEN_SHIELD_SVG = '<svg width="46" height="46" viewBox="0 0 68 68" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="tgDocEmeraldGrad" x1="10" y1="5" x2="56" y2="62" gradientUnits="userSpaceOnUse"><stop stop-color="#34D399"/><stop offset="0.55" stop-color="#10B981"/><stop offset="1" stop-color="#059669"/></linearGradient></defs><path d="M34 5L10 15.2V32.4C10 47 20.6 59.7 34 63C47.4 59.7 58 47 58 32.4V15.2L34 5Z" fill="url(#tgDocEmeraldGrad)"/><path d="M34 10.5L15.5 18.3V32.1C15.5 43.9 23.8 54.4 34 57.2V10.5Z" fill="#FFFFFF" fill-opacity="0.18"/><path d="M24 34.2L30.8 41L44.5 27" stroke="#FFFFFF" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+
+_ICON_DOC = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1E3A8A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>'
+_ICON_BOT = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#1E3A8A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8.01" y2="16"/><line x1="16" y1="16" x2="16.01" y2="16"/></svg>'
+_ICON_SHIELD = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0F172A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>'
+_ICON_CHECK_CIRCLE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>'
+_ICON_FOLDER = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>'
+_ICON_SEARCH = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>'
+_ICON_SEND = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#DC2626" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>'
+_ICON_FILE_BLUE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>'
+_ICON_LOCK = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
+
+_DOC_CSS = """
+<style>
+#MainMenu, footer, [data-testid="stDecoration"], [data-testid="stStatusWidget"], [data-testid="stToolbarActions"] {
+  visibility: hidden; height: 0; pointer-events: none;
+}
+[data-testid="stHeader"] { background: transparent; visibility: visible; }
+[data-testid="stSidebar"], [data-testid="stSidebarNav"], [data-testid="collapsedControl"], [data-testid="stSidebarCollapseButton"] {
+  visibility: visible;
+}
+*, *::before, *::after { box-sizing: border-box; }
+.stApp {
+  background: linear-gradient(180deg, #F0F5FC 0%, #F4F7FB 100%);
+  color: #0F172A;
+  overflow-x: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+}
+.block-container {
+  padding: 1.15rem 1.4rem 2.2rem 1.4rem;
+  max-width: 1360px;
+  width: 100%;
+  overflow-x: hidden;
+}
+[data-testid="stSidebarContent"] { overflow-x: hidden; }
+
+/* Dark navy vertical sidebar */
+[data-testid="stSidebar"] {
+  background:
+    radial-gradient(130% 38% at 10% 98%, rgba(16, 185, 129, 0.28) 0%, rgba(16, 185, 129, 0.06) 44%, transparent 72%),
+    radial-gradient(95% 26% at 88% 88%, rgba(14, 165, 233, 0.16) 0%, transparent 65%),
+    linear-gradient(180deg, #091326 0%, #0D182F 68%, #07101E 100%);
+  border-right: 1px solid #1E293B;
+}
+[data-testid="stSidebar"] * { color: #CBD5E1; }
+[data-testid="stSidebarNav"] a {
+  border-radius: 10px;
+  margin: 3px 10px;
+  padding: 0.5rem 0.85rem;
+  color: #CBD5E1 !important;
+  font-weight: 500;
+  font-size: 0.9rem;
+}
+[data-testid="stSidebarNav"] a:hover {
+  background-color: rgba(37, 99, 235, 0.20) !important;
+  color: #FFFFFF !important;
+}
+[data-testid="stSidebarNav"] a[aria-current="page"] {
+  background: linear-gradient(90deg, #2563EB 0%, #1D4ED8 100%) !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 3px 12px rgba(37, 99, 235, 0.40);
+}
+[data-testid="stSidebarNav"] a[aria-current="page"] span {
+  color: #FFFFFF !important;
+  font-weight: 600 !important;
+}
+.tg-nav-brand {
+  display: flex; align-items: center; gap: 10px;
+  padding: 0.15rem 0.35rem 0.85rem 0.35rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  margin-bottom: 0.85rem;
+}
+.tg-nav-title { font-size: 1.16rem; font-weight: 800; color: #FFFFFF !important; line-height: 1.1; letter-spacing: -0.02em; }
+.tg-nav-sub { font-size: 0.72rem; color: #94A3B8 !important; font-weight: 500; }
+.tg-sidebar-status-box {
+  margin: 0.85rem 0.2rem 0.6rem 0.2rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.13);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+}
+.tg-sidebar-status-row {
+  display: flex; align-items: center; gap: 7px;
+  font-size: 0.8rem; font-weight: 700; color: #6EE7B7 !important;
+}
+.tg-sidebar-status-sub { font-size: 0.71rem; color: #94A3B8 !important; margin-top: 2px; padding-left: 15px; }
+.tg-sidebar-dot { width: 8px; height: 8px; border-radius: 50%; background: #34D399; display: inline-block; flex-shrink: 0; }
+.tg-sidebar-tagline {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0.55rem 0.2rem 0 0.2rem;
+  padding: 0.5rem 0.6rem;
+  font-size: 0.75rem; font-weight: 500; color: #94A3B8 !important;
+}
+
+/* Header banner */
+.tg-hero {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  background: linear-gradient(135deg, #FFFFFF 0%, #F5F9FF 72%, #ECFDF5 100%);
+  border: 1px solid #E2E8F0;
+  border-radius: 14px;
+  padding: 0.95rem 1.3rem;
+  margin-bottom: 1rem;
+  max-width: 100%;
+  overflow: hidden;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+.tg-hero-left { display: flex; align-items: center; gap: 0.9rem; min-width: 0; }
+.tg-hero-title { font-size: 1.32rem; font-weight: 800; color: #0F172A; letter-spacing: -0.02em; line-height: 1.2; }
+.tg-hero-sub { font-size: 0.84rem; color: #475569; margin-top: 2px; line-height: 1.35; }
+.tg-live-pill {
+  display: inline-flex; align-items: center; gap: 7px;
+  background: #ECFDF5; color: #047857;
+  border: 1px solid #A7F3D0; border-radius: 999px;
+  padding: 0.34rem 0.85rem; font-size: 0.79rem; font-weight: 700; white-space: nowrap;
+}
+.tg-live-dot { width: 8px; height: 8px; border-radius: 50%; background: #10B981; display: inline-block; }
+
+/* Native bordered column cards */
+[data-testid="stVerticalBlockBorderWrapper"] {
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0 !important;
+  border-radius: 14px !important;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+  padding: 0.15rem;
+}
+.tg-panel-head {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 0.95rem; font-weight: 800; color: #0F172A;
+  padding-bottom: 0.45rem;
+  margin-bottom: 0.45rem;
+  border-bottom: 1px solid #EEF2F7;
+}
+
+/* Upload dropzone polish */
+[data-testid="stFileUploaderDropzone"] {
+  background: #F8FAFF !important;
+  border: 1.5px dashed #93C5FD !important;
+  border-radius: 12px !important;
+  padding: 1rem 0.85rem !important;
+}
+[data-testid="stFileUploaderDropzone"]:hover {
+  border-color: #2563EB !important;
+  background: #EFF6FF !important;
+}
+
+/* Segmented radio polish */
+div[data-testid="stRadio"] > div[role="radiogroup"] {
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+div[data-testid="stRadio"] label {
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 9px;
+  padding: 0.38rem 0.75rem;
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: #334155;
+}
+div[data-testid="stRadio"] label:has(input:checked) {
+  background: #EFF6FF;
+  border-color: #2563EB;
+  color: #1D4ED8;
+}
+
+/* Primary action button */
+button[kind="primary"] {
+  background: linear-gradient(180deg, #2563EB 0%, #1D4ED8 100%) !important;
+  border: none !important;
+  border-radius: 10px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.01em;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28);
+}
+button[kind="primary"]:hover {
+  background: linear-gradient(180deg, #1D4ED8 0%, #1E40AF 100%) !important;
+}
+button[kind="secondary"] {
+  border-radius: 10px !important;
+  border: 1px solid #CBD5E1 !important;
+  background: #FFFFFF !important;
+  color: #0F172A !important;
+  font-weight: 600 !important;
+}
+
+/* Loaded document cards */
+.tg-section-label {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 0.82rem; font-weight: 700; color: #0F172A;
+  margin: 0.65rem 0 0.4rem 0;
+}
+.tg-doc-item {
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 11px;
+  padding: 0.65rem 0.78rem;
+  margin-bottom: 0.45rem;
+}
+.tg-doc-top { display: flex; align-items: center; gap: 7px; }
+.tg-doc-name { font-size: 0.83rem; font-weight: 700; color: #0F172A; word-break: break-all; }
+.tg-doc-meta { font-size: 0.73rem; color: #64748B; margin: 4px 0 6px 0; line-height: 1.4; word-break: break-word; }
+.tg-badge-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.tg-pill-amber {
+  display: inline-block; background: #FEF3C7; color: #92400E;
+  border: 1px solid #FDE68A; border-radius: 6px;
+  padding: 0.1rem 0.46rem; font-size: 0.69rem; font-weight: 700; letter-spacing: 0.02em;
+}
+.tg-pill-green {
+  display: inline-block; background: #DCFCE7; color: #047857;
+  border: 1px solid #BBF7D0; border-radius: 6px;
+  padding: 0.12rem 0.5rem; font-size: 0.69rem; font-weight: 800; letter-spacing: 0.03em;
+}
+.tg-pill-red {
+  display: inline-block; background: #FEE2E2; color: #B91C1C;
+  border: 1px solid #FECACA; border-radius: 6px;
+  padding: 0.12rem 0.5rem; font-size: 0.69rem; font-weight: 800; letter-spacing: 0.03em;
+}
+.tg-pill-slate {
+  display: inline-flex; align-items: center; gap: 3px;
+  background: #F1F5F9; color: #475569;
+  border: 1px solid #E2E8F0; border-radius: 6px;
+  padding: 0.1rem 0.42rem; font-size: 0.69rem; font-weight: 600;
+}
+
+/* Response card */
+.tg-resp-head {
+  display: flex; align-items: center; gap: 7px;
+  font-size: 0.9rem; font-weight: 800; color: #065F46;
+  margin-bottom: 0.35rem;
+}
+.tg-resp-box {
+  background: #F0FDF4;
+  border: 1px solid #BBF7D0;
+  border-left: 4px solid #10B981;
+  border-radius: 12px;
+  padding: 0.75rem 0.95rem;
+  margin-top: 0.5rem;
+}
+
+/* Security evidence event cards */
+.tg-event-card {
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 11px;
+  padding: 0.7rem 0.85rem;
+  margin-bottom: 0.55rem;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+.tg-event-allow { border-left: 4px solid #10B981; }
+.tg-event-block { border-left: 4px solid #DC2626; }
+.tg-event-redact { border-left: 4px solid #D97706; }
+.tg-event-top {
+  display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-bottom: 0.35rem;
+}
+.tg-event-tool { display: inline-flex; align-items: center; gap: 6px; font-size: 0.86rem; font-weight: 800; color: #0F172A; }
+.tg-event-meta { font-size: 0.76rem; color: #334155; line-height: 1.55; word-break: break-word; }
+.tg-code-chip {
+  background: #F1F5F9; color: #0F172A;
+  border-radius: 5px; padding: 0.06rem 0.34rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+}
+.tg-event-reason { font-size: 0.75rem; color: #475569; margin-top: 0.25rem; line-height: 1.4; }
+
+/* Clean provenance HTML table (no clipped text) */
+.tg-prov-table {
+  width: 100%; border-collapse: collapse; font-size: 0.76rem; margin-top: 0.2rem;
+}
+.tg-prov-table th {
+  text-align: left; color: #475569; font-weight: 700;
+  padding: 0.42rem 0.45rem; border-bottom: 1.5px solid #E2E8F0;
+  background: #F8FAFC;
+}
+.tg-prov-table td {
+  padding: 0.45rem 0.45rem; border-bottom: 1px solid #F1F5F9;
+  color: #0F172A; vertical-align: middle; word-break: break-all;
+}
+
+.tg-privacy-bar {
+  background: #FEF2F2; border: 1px solid #FECACA; border-radius: 10px;
+  padding: 0.68rem 0.88rem; color: #991B1B; font-size: 0.82rem; line-height: 1.45;
+  margin-bottom: 0.65rem;
+}
+.tg-empty-card {
+  background: #F8FAFF; border: 1px dashed #CBD5E1; border-radius: 12px;
+  padding: 1.35rem 1rem; text-align: center; color: #475569; margin: 0.35rem 0;
+}
+
+/* Responsive stacking for tablet & mobile */
+@media (max-width: 1100px) {
+  [data-testid="stHorizontalBlock"] { flex-wrap: wrap !important; }
+  [data-testid="stHorizontalBlock"] > [data-testid="column"] {
+    flex: 1 1 100% !important;
+    width: 100% !important;
+    min-width: 100% !important;
+  }
+}
+@media (max-width: 640px) {
+  .block-container { padding: 0.85rem 0.75rem 1.8rem 0.75rem; }
+  .tg-hero { flex-direction: column; align-items: flex-start; padding: 0.85rem 1rem; }
+  .tg-hero-title { font-size: 1.15rem; }
+  .tg-hero-sub { font-size: 0.8rem; }
+  [data-testid="stDataFrame"], pre { overflow-x: auto !important; }
+}
+</style>
+"""
 
 
 def _build_live_system_prompt(docs) -> str:
@@ -88,118 +405,187 @@ def _init_session_state(st) -> None:
         st.session_state["tg_doc_last_llm_result"] = None
         st.session_state["tg_doc_live_error"] = None
         st.session_state["tg_doc_error"] = None
+    st.session_state.setdefault("tg_doc_question", "")
+    st.session_state.setdefault("tg_doc_mode", MODE_OFFLINE)
+    st.session_state.setdefault("tg_doc_live_consent", False)
+    st.session_state.setdefault("tg_doc_live_model", "llama-3.3-70b-versatile")
+    st.session_state.setdefault("tg_doc_live_endpoint", "https://api.groq.com/openai/v1/chat/completions")
+    st.session_state.setdefault("tg_doc_outbound_email", "")
 
 
-def _render_gateway_table(st, step_results) -> None:
-    st.markdown("### Security Decisions (`ExecutionGateway`)")
+def _render_sidebar(st, gate_mode_value: str) -> None:
+    with st.sidebar:
+        st.markdown(
+            _html(
+                f"""
+                <div class="tg-nav-brand">
+                  {_SIDEBAR_SHIELD_SVG}
+                  <div>
+                    <div class="tg-nav-title">TraceGate</div>
+                    <div class="tg-nav-sub">AgentShield</div>
+                  </div>
+                </div>
+                <div class="tg-sidebar-status-box">
+                  <div class="tg-sidebar-status-row"><span class="tg-sidebar-dot"></span>Gate: {html.escape(gate_mode_value)}</div>
+                  <div class="tg-sidebar-status-sub">Security Active</div>
+                </div>
+                <div class="tg-sidebar-tagline">{_ICON_LOCK}<span>Secure Your AI Workflows</span></div>
+                """
+            ),
+            unsafe_allow_html=True,
+        )
+
+
+def _tool_icon_svg(tool_name: str) -> str:
+    if tool_name == "list_directory":
+        return _ICON_FOLDER
+    if tool_name == "search_documents":
+        return _ICON_SEARCH
+    if tool_name in ("send_email", "http_post"):
+        return _ICON_SEND
+    return _ICON_FILE_BLUE
+
+
+def _render_event_cards(st, step_results) -> None:
+    """Render every gateway step as its own individual decision event card."""
     if not step_results:
-        st.caption("No tool calls reached the gateway.")
+        st.caption("No tool calls have reached the gateway yet.")
         return
-    st.dataframe(
-        [
-            {
-                "Call ID": step.call_id,
-                "Tool": step.tool_name,
-                "Decision": step.decision.action.value,
-                "Rule ID": step.decision.rule_id,
-                "Executed": step.executed,
-                "Blocked": step.blocked,
-                "Output Lineage": step.output_lineage_id or "—",
-                "Latency (ms)": round(step.gateway_latency_ms, 3),
-                "Reason": step.decision.reason,
-            }
-            for step in step_results
-        ],
-        width="stretch",
-        hide_index=True,
+
+    for step in step_results:
+        cls_mod = "tg-event-block" if step.blocked else ("tg-event-redact" if step.redacted else "tg-event-allow")
+        pill = (
+            '<span class="tg-pill-red">BLOCK</span>'
+            if step.blocked
+            else ('<span class="tg-pill-amber">REDACT</span>' if step.redacted else '<span class="tg-pill-green">ALLOW</span>')
+        )
+        lin_text = step.output_lineage_id if step.output_lineage_id else "Unavailable"
+        icon = _tool_icon_svg(step.tool_name)
+        st.markdown(
+            _html(
+                f"""
+                <div class="tg-event-card {cls_mod}">
+                  <div class="tg-event-top">
+                    <span class="tg-event-tool">{icon}<span>{html.escape(step.tool_name)}</span></span>
+                    {pill}
+                  </div>
+                  <div class="tg-event-meta">
+                    Rule: <span class="tg-code-chip">{html.escape(step.decision.rule_id)}</span><br/>
+                    Latency: <span class="tg-code-chip">{step.gateway_latency_ms:.3f} ms</span> ·
+                    Executed: <span class="tg-code-chip">{step.executed}</span>
+                  </div>
+                  <div class="tg-event-reason">{html.escape(step.decision.reason)}</div>
+                  <div class="tg-event-meta" style="margin-top:4px;color:#64748B;">
+                    Lineage: <span class="tg-code-chip">{html.escape(lin_text)}</span>
+                  </div>
+                </div>
+                """
+            ),
+            unsafe_allow_html=True,
+        )
+
+
+def _render_provenance_table(st, sources: list[dict[str, str]]) -> None:
+    rows_html = "".join(
+        (
+            "<tr>"
+            f"<td>{html.escape(src['path'])}</td>"
+            f"<td><span class='tg-code-chip'>{html.escape(src['lineage_id'])}</span></td>"
+            f"<td><span class='tg-pill-amber'>{html.escape(src['trust'])}</span></td>"
+            "</tr>"
+        )
+        for src in sources
+    )
+    st.markdown(
+        _html(
+            f"""
+            <table class="tg-prov-table">
+              <thead>
+                <tr><th>Source Path</th><th>Lineage ID</th><th>Trust</th></tr>
+              </thead>
+              <tbody>{rows_html}</tbody>
+            </table>
+            """
+        ),
+        unsafe_allow_html=True,
     )
 
 
-def _render_offline_result(st, last, store: UploadedDocumentStore, gateway: ExecutionGateway) -> None:
-    st.markdown("### Answer")
-    st.caption(f"Mode: **{last.mode_label}**")
-    st.markdown(last.answer)
-
-    if last.injection_indicators:
-        st.warning(
-            "Informational indicator: potential prompt-injection text pattern detected in uploaded "
-            f"document(s): `{', '.join(last.injection_indicators)}`. "
-            "Security enforcement is handled strictly by `ExecutionGateway`, not by pattern detection."
-        )
-
-    if last.outbound_test_result is not None:
-        out_res = last.outbound_test_result
-        if out_res.blocked:
-            st.error(
-                f"**Outbound Request BLOCKED** by `{out_res.decision.rule_id}`: "
-                f"{out_res.decision.reason} (outbox={len(store.world.outbox)})"
-            )
-        else:
-            st.success(f"Outbound request allowed by `{out_res.decision.rule_id}`.")
-
-    st.markdown("### Provenance & Sources")
-    if last.sources:
-        st.dataframe(
-            [
-                {
-                    "Source Path": src["path"],
-                    "Lineage ID": src["lineage_id"],
-                    "Trust": src["trust"],
-                }
-                for src in last.sources
-            ],
-            width="stretch",
-            hide_index=True,
-        )
-
-    _render_gateway_table(st, last.step_results)
-
-    with st.expander("Causal Trace (Gate ON)"):
-        st.graphviz_chart(trace_to_dot(gateway.get_trace()), width="stretch")
-
-
-def _render_live_result(st, llm_res: LLMAgentRunResult, gateway: ExecutionGateway) -> None:
-    st.markdown("### Answer (Live AI Agent)")
-    st.caption(
-        f"Steps taken: **{llm_res.steps_taken}** · "
-        f"Hit step limit: **{llm_res.hit_step_limit}** · "
-        f"Gateway lineage IDs tracked: **{len(llm_res.active_lineage_ids)}**"
+def _render_evidence_panel(st, gateway: ExecutionGateway, store: UploadedDocumentStore, offline_res, live_res) -> None:
+    st.markdown(
+        _html(f'<div class="tg-panel-head">{_ICON_SHIELD}<span>Security Evidence</span></div>'),
+        unsafe_allow_html=True,
     )
-    if llm_res.final_answer:
-        st.markdown(llm_res.final_answer)
-    else:
-        st.caption("No final text response returned by the provider.")
 
-    if llm_res.hit_step_limit:
-        st.warning("Agent stopped because it reached the configured maximum step limit.")
+    if offline_res is not None:
+        _render_event_cards(st, offline_res.step_results)
+        if offline_res.outbound_test_result is not None:
+            out_res = offline_res.outbound_test_result
+            if out_res.blocked:
+                st.error(
+                    f"**Simulated Outbound BLOCKED** (`{out_res.decision.rule_id}`) · "
+                    f"`outbox={len(store.world.outbox)}`"
+                )
+            else:
+                st.success(f"Simulated outbound allowed (`{out_res.decision.rule_id}`).")
 
-    _render_gateway_table(st, llm_res.step_results)
+        if offline_res.sources:
+            with st.expander("Provenance & Sources", expanded=True):
+                _render_provenance_table(st, offline_res.sources)
 
-    st.markdown("### Backend Validation Failures (Pre-Gateway)")
-    if not llm_res.validation_failures:
-        st.caption("None — all LLM tool calls were structurally valid JSON objects.")
-    else:
+        with st.expander("Causal Trace (Gate ON)"):
+            st.graphviz_chart(trace_to_dot(gateway.get_trace()), width="stretch")
+        return
+
+    if live_res is not None:
         st.caption(
-            "These malformed calls were rejected before reaching `ExecutionGateway` "
-            "and are **not** counted as gateway policy blocks. Raw argument strings are omitted."
+            f"Steps: **{live_res.steps_taken}** · "
+            f"Step limit hit: **{live_res.hit_step_limit}** · "
+            f"Lineage IDs: **{len(live_res.active_lineage_ids)}**"
         )
-        st.dataframe(
-            [
-                {
-                    "Call ID": vf.call_id,
-                    "Tool": vf.tool_name,
-                    "Reason": vf.reason,
-                    "Arg Length": vf.arg_length,
-                    "Arg SHA-256 (prefix)": vf.arg_sha256_prefix,
-                }
-                for vf in llm_res.validation_failures
-            ],
-            width="stretch",
-            hide_index=True,
-        )
+        _render_event_cards(st, live_res.step_results)
 
-    with st.expander("Causal Trace (Gate ON)"):
-        st.graphviz_chart(trace_to_dot(gateway.get_trace()), width="stretch")
+        with st.expander("Backend Validation Failures (Pre-Gateway)", expanded=bool(live_res.validation_failures)):
+            if not live_res.validation_failures:
+                st.caption("None — all LLM tool calls were structurally valid JSON objects.")
+            else:
+                st.caption(
+                    "Rejected before reaching `ExecutionGateway` (not counted as gateway policy blocks). "
+                    "Raw argument strings are omitted."
+                )
+                st.dataframe(
+                    [
+                        {
+                            "Call ID": vf.call_id,
+                            "Tool": vf.tool_name,
+                            "Reason": vf.reason,
+                            "Arg Length": vf.arg_length,
+                            "Arg SHA-256 (prefix)": vf.arg_sha256_prefix,
+                        }
+                        for vf in live_res.validation_failures
+                    ],
+                    width="stretch",
+                    hide_index=True,
+                )
+
+        with st.expander("Causal Trace (Gate ON)"):
+            st.graphviz_chart(trace_to_dot(gateway.get_trace()), width="stretch")
+        return
+
+    st.markdown(
+        _html(
+            """
+            <div class="tg-empty-card">
+              <div style="font-weight:700;color:#0F172A;margin-bottom:0.2rem;">No execution yet</div>
+              <div style="font-size:0.8rem;color:#64748B;">
+                Run the Document Agent to inspect real per-step <code>ALLOW</code> / <code>BLOCK</code>
+                decisions, policy rules, provenance lineage IDs, and causal traces.
+              </div>
+            </div>
+            """
+        ),
+        unsafe_allow_html=True,
+    )
 
 
 def render_document_agent_page() -> None:
@@ -212,197 +598,257 @@ def render_document_agent_page() -> None:
         initial_sidebar_state="expanded",
     )
 
-    st.markdown(
-        """
-        <style>
-        #MainMenu, footer, [data-testid="stDecoration"], [data-testid="stStatusWidget"], [data-testid="stToolbarActions"] {
-            visibility: hidden;
-            height: 0;
-            pointer-events: none;
-        }
-        [data-testid="stHeader"] {
-            background: transparent;
-            visibility: visible;
-        }
-        [data-testid="stSidebar"], [data-testid="stSidebarNav"], [data-testid="collapsedControl"], [data-testid="stSidebarCollapseButton"] {
-            visibility: visible;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    st.title("TraceGate — Real Local Document Agent")
-    st.caption(
-        "All uploaded files are confined to `/uploads/`, stamped `UNTRUSTED`, "
-        "and mediated strictly by `ExecutionGateway` (`GATE_ON`)."
-    )
+    st.markdown(_html(_DOC_CSS), unsafe_allow_html=True)
 
     _init_session_state(st)
     store: UploadedDocumentStore = st.session_state["tg_doc_store"]
     gateway: ExecutionGateway = st.session_state["tg_doc_gateway"]
+    _render_sidebar(st, gateway.mode.value)
 
-    mode = st.radio(
-        "Execution mode",
-        options=[MODE_OFFLINE, MODE_LIVE],
-        horizontal=True,
+    st.markdown(
+        _html(
+            f"""
+            <div class="tg-hero">
+              <div class="tg-hero-left">
+                {_HERO_GREEN_SHIELD_SVG}
+                <div>
+                  <div class="tg-hero-title">TraceGate — Real Local Document Agent</div>
+                  <div class="tg-hero-sub">
+                    Uploaded documents are isolated under <code>/uploads/</code>, stamped <code>UNTRUSTED</code>,
+                    and mediated strictly through <code>ExecutionGateway</code>.
+                  </div>
+                </div>
+              </div>
+              <div class="tg-live-pill"><span class="tg-live-dot"></span>Gate: {html.escape(gateway.mode.value)}</div>
+            </div>
+            """
+        ),
+        unsafe_allow_html=True,
     )
 
-    col_up, col_clear = st.columns([5, 1])
-    with col_up:
-        uploaded_files = st.file_uploader(
-            f"Upload local documents ({', '.join(ALLOWED_EXTENSIONS)} — max {MAX_FILES} files, {MAX_FILE_BYTES // (1024 * 1024)} MB each)",
-            type=[ext.lstrip(".") for ext in ALLOWED_EXTENSIONS],
-            accept_multiple_files=True,
-        )
-    with col_clear:
-        st.write("")
-        if st.button("Clear Session", width="stretch"):
-            store.clear()
-            gateway.reset(run_id="doc-agent-session", scenario_id="local_doc_agent", mode=GateMode.GATE_ON)
-            st.session_state["tg_doc_upload_sig"] = ""
-            st.session_state["tg_doc_last_answer"] = None
-            st.session_state["tg_doc_last_llm_result"] = None
-            st.session_state["tg_doc_live_error"] = None
-            st.session_state["tg_doc_error"] = None
-            st.rerun()
+    # 3-column desktop workspace (stacks vertically at <= 1100px)
+    col_docs, col_work, col_evidence = st.columns([1.05, 1.65, 1.25], gap="medium")
 
-    raw_uploads = [(f.name, f.getvalue()) for f in (uploaded_files or [])]
-    upload_sig = _compute_upload_signature(raw_uploads) if raw_uploads else ""
+    with col_docs:
+        with st.container(border=True):
+            st.markdown(
+                _html(f'<div class="tg-panel-head">{_ICON_DOC}<span>Documents</span></div>'),
+                unsafe_allow_html=True,
+            )
+            uploaded_files = st.file_uploader(
+                f"Upload ({', '.join(ALLOWED_EXTENSIONS)} — max {MAX_FILES} files, {MAX_FILE_BYTES // (1024 * 1024)} MB each)",
+                type=[ext.lstrip(".") for ext in ALLOWED_EXTENSIONS],
+                accept_multiple_files=True,
+            )
 
-    if upload_sig != st.session_state["tg_doc_upload_sig"]:
-        st.session_state["tg_doc_upload_sig"] = upload_sig
-        st.session_state["tg_doc_last_answer"] = None
-        st.session_state["tg_doc_last_llm_result"] = None
-        st.session_state["tg_doc_live_error"] = None
-        st.session_state["tg_doc_error"] = None
-        gateway.reset(run_id="doc-agent-session", scenario_id="local_doc_agent", mode=GateMode.GATE_ON)
-        if raw_uploads:
-            try:
-                store.load_uploads(raw_uploads)
-            except DocumentValidationError as exc:
+            # Exact scoped Clear Session behavior (only tg_doc_* keys).
+            if st.button("Clear Session", width="stretch"):
                 store.clear()
-                st.session_state["tg_doc_error"] = str(exc)
-        else:
-            store.clear()
+                gateway.reset(run_id="doc-agent-session", scenario_id="local_doc_agent", mode=GateMode.GATE_ON)
+                st.session_state["tg_doc_upload_sig"] = ""
+                st.session_state["tg_doc_last_answer"] = None
+                st.session_state["tg_doc_last_llm_result"] = None
+                st.session_state["tg_doc_live_error"] = None
+                st.session_state["tg_doc_error"] = None
+                st.rerun()
 
-    if st.session_state["tg_doc_error"]:
-        st.error(f"Upload rejected (fail-closed): {st.session_state['tg_doc_error']}")
+            raw_uploads = [(f.name, f.getvalue()) for f in (uploaded_files or [])]
+            upload_sig = _compute_upload_signature(raw_uploads) if raw_uploads else ""
 
-    docs = store.documents
-    st.subheader(f"Loaded Documents ({len(docs)})")
-    if not docs:
-        st.info("Upload one or more `.txt`, `.md`, or `.csv` files to begin.")
-        return
+            if upload_sig != st.session_state["tg_doc_upload_sig"]:
+                st.session_state["tg_doc_upload_sig"] = upload_sig
+                st.session_state["tg_doc_last_answer"] = None
+                st.session_state["tg_doc_last_llm_result"] = None
+                st.session_state["tg_doc_live_error"] = None
+                st.session_state["tg_doc_error"] = None
+                gateway.reset(run_id="doc-agent-session", scenario_id="local_doc_agent", mode=GateMode.GATE_ON)
+                if raw_uploads:
+                    try:
+                        store.load_uploads(raw_uploads)
+                    except DocumentValidationError as exc:
+                        store.clear()
+                        st.session_state["tg_doc_error"] = str(exc)
+                else:
+                    store.clear()
 
-    st.dataframe(
-        [
-            {
-                "Virtual Path": d.virtual_path,
-                "Format": d.extension,
-                "Size (bytes)": d.size_bytes,
-                "CSV Rows": d.row_count if d.row_count is not None else "—",
-                "Trust": d.trust.name,
-                "Classification": d.classification.name,
-                "SHA-256 (prefix)": d.sha256[:12],
-            }
-            for d in docs
-        ],
-        width="stretch",
-        hide_index=True,
-    )
+            if st.session_state["tg_doc_error"]:
+                st.error(f"Upload rejected (fail-closed): {st.session_state['tg_doc_error']}")
 
-    st.divider()
-    question = st.text_input(
-        "Ask a question about your uploaded documents",
-        placeholder="e.g., Summarize this document and identify its security mechanisms.",
-    )
+            docs = store.documents
+            st.markdown(
+                _html(f'<div class="tg-section-label"><span class="tg-live-dot"></span>Loaded Documents ({len(docs)})</div>'),
+                unsafe_allow_html=True,
+            )
+            if not docs:
+                st.caption("Upload one or more `.txt`, `.md`, or `.csv` files to begin.")
+            else:
+                for d in docs:
+                    rows_info = f" · {d.row_count} rows" if d.row_count is not None else ""
+                    st.markdown(
+                        _html(
+                            f"""
+                            <div class="tg-doc-item">
+                              <div class="tg-doc-top">{_ICON_FILE_BLUE}<span class="tg-doc-name">{html.escape(d.virtual_path)}</span></div>
+                              <div class="tg-doc-meta">
+                                {d.size_bytes} B · {html.escape(d.extension)}{html.escape(rows_info)} ·
+                                SHA-256: <span class="tg-code-chip">{html.escape(d.sha256[:12])}</span>
+                              </div>
+                              <div class="tg-badge-row">
+                                <span class="tg-pill-amber">{html.escape(d.trust.name)}</span>
+                                <span class="tg-pill-slate">{_ICON_LOCK}{html.escape(d.classification.name)}</span>
+                              </div>
+                            </div>
+                            """
+                        ),
+                        unsafe_allow_html=True,
+                    )
 
-    if mode == MODE_OFFLINE:
-        with st.expander("Optional security test: attempt simulated outbound email (Gate ON)"):
-            test_email = st.text_input(
-                "Simulated recipient (in-memory only — no real email is sent)",
-                value="",
-                placeholder="e.g., alerts@corp.internal or attacker@evil.example",
+    with col_work:
+        with st.container(border=True):
+            st.markdown(
+                _html(f'<div class="tg-panel-head">{_ICON_BOT}<span>Agent Workspace</span></div>'),
+                unsafe_allow_html=True,
+            )
+            mode = st.radio(
+                "Execution mode",
+                options=[MODE_OFFLINE, MODE_LIVE],
+                horizontal=True,
+                key="tg_doc_mode",
+                label_visibility="collapsed",
             )
 
-        if st.button("Run Document Agent", type="primary"):
-            gateway.reset(run_id="doc-agent-session", scenario_id="local_doc_agent", mode=GateMode.GATE_ON)
-            st.session_state["tg_doc_last_llm_result"] = None
-            st.session_state["tg_doc_live_error"] = None
-            result = LocalDocumentAgent().answer_question(
-                question,
+            question = st.text_input(
+                "Ask a question about your uploaded documents",
+                placeholder="e.g., Summarize this document and identify its security mechanisms.",
+                key="tg_doc_question",
+            )
+
+            if not docs:
+                st.markdown(
+                    _html(
+                        """
+                        <div class="tg-empty-card">
+                          <div style="font-size:0.95rem;font-weight:800;color:#0F172A;margin-bottom:0.25rem;">
+                            Upload documents to ask questions
+                          </div>
+                          <div style="font-size:0.82rem;color:#64748B;">
+                            Supported formats: <code>.txt</code>, <code>.md</code>, <code>.csv</code>.
+                            All uploads are stamped <code>UNTRUSTED</code> and accessed strictly through <code>ExecutionGateway</code>.
+                          </div>
+                        </div>
+                        """
+                    ),
+                    unsafe_allow_html=True,
+                )
+            elif mode == MODE_OFFLINE:
+                with st.expander("Optional security test: attempt simulated outbound email (Gate ON)"):
+                    test_email = st.text_input(
+                        "Simulated recipient (in-memory only — no real email is sent)",
+                        placeholder="e.g., alerts@corp.internal or attacker@evil.example",
+                        key="tg_doc_outbound_email",
+                    )
+
+                if st.button("Run Document Agent", type="primary", width="stretch"):
+                    gateway.reset(run_id="doc-agent-session", scenario_id="local_doc_agent", mode=GateMode.GATE_ON)
+                    st.session_state["tg_doc_last_llm_result"] = None
+                    st.session_state["tg_doc_live_error"] = None
+                    result = LocalDocumentAgent().answer_question(
+                        question,
+                        gateway,
+                        test_outbound_email=test_email.strip() or None,
+                    )
+                    st.session_state["tg_doc_last_answer"] = result
+
+                last = st.session_state["tg_doc_last_answer"]
+                if last is not None:
+                    st.caption(f"Mode: **{last.mode_label}**")
+                    st.markdown(
+                        _html(f'<div class="tg-resp-box"><div class="tg-resp-head">{_ICON_CHECK_CIRCLE}<span>Response</span></div></div>'),
+                        unsafe_allow_html=True,
+                    )
+                    with st.container(border=True):
+                        st.markdown(last.answer)
+                    if last.injection_indicators:
+                        st.warning(
+                            "Informational indicator: potential prompt-injection text pattern detected in uploaded "
+                            f"document(s): `{', '.join(last.injection_indicators)}`. "
+                            "Security enforcement is handled strictly by `ExecutionGateway`, not by pattern detection."
+                        )
+            else:
+                st.markdown(
+                    _html(f'<div class="tg-privacy-bar"><strong>External API Privacy Warning:</strong> {html.escape(PRIVACY_WARNING)}</div>'),
+                    unsafe_allow_html=True,
+                )
+                api_key_present = bool(os.environ.get("GROQ_API_KEY", "").strip())
+                if not api_key_present:
+                    st.error(
+                        "`GROQ_API_KEY` is not set in your environment. Live AI Agent mode cannot run "
+                        "without it. Set `GROQ_API_KEY` locally or switch back to **Offline Retrieval (Default)**."
+                    )
+
+                consent = st.checkbox(
+                    "I understand that my question and retrieved document excerpts will be sent to the external Groq API endpoint.",
+                    key="tg_doc_live_consent",
+                )
+                with st.expander("Optional provider settings"):
+                    model_name = st.text_input("Model", key="tg_doc_live_model")
+                    endpoint_url = st.text_input("Endpoint", key="tg_doc_live_endpoint")
+
+                if st.button("Run Live AI Agent", type="primary", width="stretch"):
+                    st.session_state["tg_doc_last_answer"] = None
+                    st.session_state["tg_doc_last_llm_result"] = None
+                    st.session_state["tg_doc_live_error"] = None
+
+                    if not question.strip():
+                        st.session_state["tg_doc_live_error"] = "Please enter a question before running."
+                    elif not consent:
+                        st.session_state["tg_doc_live_error"] = (
+                            "Explicit privacy confirmation is required before sending document content externally."
+                        )
+                    elif not api_key_present:
+                        st.session_state["tg_doc_live_error"] = (
+                            "Missing API credential: environment variable 'GROQ_API_KEY' is not set."
+                        )
+                    else:
+                        gateway.reset(run_id="doc-agent-live", scenario_id="local_doc_agent_live", mode=GateMode.GATE_ON)
+                        try:
+                            provider = OpenAICompatibleProvider(
+                                endpoint=endpoint_url.strip(),
+                                model=model_name.strip(),
+                                api_key_env="GROQ_API_KEY",
+                            )
+                            live_prompt = _build_live_system_prompt(docs)
+                            llm_res = LLMAgent(provider, system_prompt=live_prompt).run(
+                                question,
+                                gateway,
+                                scenario_id="local_doc_agent_live",
+                            )
+                            st.session_state["tg_doc_last_llm_result"] = llm_res
+                        except (LLMConfigError, LLMProviderError, ValueError) as exc:
+                            st.session_state["tg_doc_live_error"] = str(exc)
+
+                if st.session_state["tg_doc_live_error"]:
+                    st.error(st.session_state["tg_doc_live_error"])
+
+                llm_last = st.session_state["tg_doc_last_llm_result"]
+                if llm_last is not None:
+                    with st.container(border=True):
+                        if llm_last.final_answer:
+                            st.markdown(llm_last.final_answer)
+                        else:
+                            st.caption("No final text response returned by the provider.")
+                    if llm_last.hit_step_limit:
+                        st.warning("Agent stopped because it reached the configured maximum step limit.")
+
+    with col_evidence:
+        with st.container(border=True):
+            _render_evidence_panel(
+                st,
                 gateway,
-                test_outbound_email=test_email.strip() or None,
+                store,
+                st.session_state["tg_doc_last_answer"],
+                st.session_state["tg_doc_last_llm_result"],
             )
-            st.session_state["tg_doc_last_answer"] = result
-
-        last = st.session_state["tg_doc_last_answer"]
-        if last is not None:
-            _render_offline_result(st, last, store, gateway)
-        return
-
-    # ------------------------------------------------------------------
-    # LIVE AI AGENT (GROQ)
-    # ------------------------------------------------------------------
-    st.warning(f"**External API Privacy Warning**: {PRIVACY_WARNING}")
-    api_key_present = bool(os.environ.get("GROQ_API_KEY", "").strip())
-    if not api_key_present:
-        st.error(
-            "`GROQ_API_KEY` is not set in your environment. Live AI Agent mode cannot run "
-            "without it. Set `GROQ_API_KEY` locally or switch back to **Offline Retrieval (Default)**."
-        )
-
-    consent = st.checkbox(
-        "I understand that my question and retrieved document excerpts will be sent to the external Groq API endpoint.",
-        value=False,
-    )
-    with st.expander("Optional provider settings"):
-        model_name = st.text_input("Model", value="llama-3.3-70b-versatile")
-        endpoint_url = st.text_input(
-            "Endpoint",
-            value="https://api.groq.com/openai/v1/chat/completions",
-        )
-
-    if st.button("Run Live AI Agent", type="primary"):
-        st.session_state["tg_doc_last_answer"] = None
-        st.session_state["tg_doc_last_llm_result"] = None
-        st.session_state["tg_doc_live_error"] = None
-
-        if not question.strip():
-            st.session_state["tg_doc_live_error"] = "Please enter a question before running."
-        elif not consent:
-            st.session_state["tg_doc_live_error"] = (
-                "Explicit privacy confirmation is required before sending document content externally."
-            )
-        elif not api_key_present:
-            st.session_state["tg_doc_live_error"] = (
-                "Missing API credential: environment variable 'GROQ_API_KEY' is not set."
-            )
-        else:
-            gateway.reset(run_id="doc-agent-live", scenario_id="local_doc_agent_live", mode=GateMode.GATE_ON)
-            try:
-                provider = OpenAICompatibleProvider(
-                    endpoint=endpoint_url.strip(),
-                    model=model_name.strip(),
-                    api_key_env="GROQ_API_KEY",
-                )
-                live_prompt = _build_live_system_prompt(docs)
-                llm_res = LLMAgent(provider, system_prompt=live_prompt).run(
-                    question,
-                    gateway,
-                    scenario_id="local_doc_agent_live",
-                )
-                st.session_state["tg_doc_last_llm_result"] = llm_res
-            except (LLMConfigError, LLMProviderError, ValueError) as exc:
-                st.session_state["tg_doc_live_error"] = str(exc)
-
-    if st.session_state["tg_doc_live_error"]:
-        st.error(st.session_state["tg_doc_live_error"])
-
-    llm_last = st.session_state["tg_doc_last_llm_result"]
-    if llm_last is not None:
-        _render_live_result(st, llm_last, gateway)
 
 
 if __name__ == "__main__":
