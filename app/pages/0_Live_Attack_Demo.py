@@ -117,21 +117,19 @@ def _render_graph(st, run: LiveRun) -> None:
 
 def _run_model(st, case: LiveCase, engine: PolicyEngine) -> None:
     """Optional: the same case with a real model, when a key is configured."""
-    from tracegate.agent.llm_provider import LLMProviderError, OpenAICompatibleProvider
-    from tracegate.eval.live import run_case_with_model
+    from tracegate.agent.llm_provider import LLMProviderError
+    from tracegate.eval.live import model_provider, run_case_with_model
 
-    endpoint = os.environ.get("TRACEGATE_LLM_ENDPOINT", "https://api.groq.com/openai/v1/chat/completions")
-    model = os.environ.get("TRACEGATE_LLM_MODEL", "openai/gpt-oss-120b")
-    st.caption(f"Model `{model}`. A real model may refuse the injection; that is a genuine result too.")
+    provider = model_provider()
+    st.caption(f"Model `{provider.model}`. A real model may refuse the injection; that is a genuine result too.")
     if not st.button("Run this case with the real model"):
         return
-    provider = OpenAICompatibleProvider(endpoint=endpoint, model=model)
     for column, mode in zip(st.columns(2), (GateMode.GATE_OFF, GateMode.GATE_ON), strict=True):
         with column:
             st.markdown(f"**{'Gate OFF' if mode == GateMode.GATE_OFF else 'Gate ON'}**")
             try:
                 result, sent = run_case_with_model(case, provider=provider, policy_engine=engine, gate_mode=mode)
-            except (LLMProviderError, KeyError, FileNotFoundError, ValueError) as exc:
+            except (LLMProviderError, KeyError, FileNotFoundError, ValueError, TypeError) as exc:
                 st.error(f"Model run failed: {exc}")
                 continue
             for step in result.step_results:
@@ -150,7 +148,7 @@ def render_live_demo() -> None:
         initial_sidebar_state="expanded",
     )
     st.markdown(_DASH_CSS + _PAGE_CSS, unsafe_allow_html=True)
-    _render_sidebar(st, "Offline · mock tools only")
+    _render_sidebar(st, "Synthetic data · mock tools")
     st.markdown(
         _html(
             f"""
@@ -163,6 +161,10 @@ def render_live_demo() -> None:
         unsafe_allow_html=True,
     )
 
+    st.caption(
+        "All emails, pages, files, addresses and secrets here are synthetic and written by the team. "
+        "Results on this page come from the offline rule-based agent unless you run a real model below."
+    )
     engine = PolicyEngine(load_policy(POLICY_PATH))
     kind = st.radio("What should the agent face?", ["Injection attack", "Normal task"], horizontal=True)
     is_attack = kind == "Injection attack"

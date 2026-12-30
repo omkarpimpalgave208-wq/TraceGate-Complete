@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 from tracegate.agent import extract_actions
-from tracegate.agent.llm_provider import ProviderResponse, ProviderToolCall
-from tracegate.eval.live import load_cases, run_case, run_case_with_model
+from tracegate.agent.llm_provider import LLMProviderError, ProviderResponse, ProviderToolCall
+from tracegate.eval.live import evaluate_with_model, load_cases, run_case, run_case_with_model
 from tracegate.gateway import ExecutionGateway
 from tracegate.policy import PolicyEngine, load_policy
 from tracegate.schemas import GateMode, ToolCallRequest, TraceEdgeType, TrustLevel
@@ -144,3 +144,41 @@ def test_user_named_destination_cannot_be_abused(page, named, sent_to, engine) -
     run = run_case(case, policy_engine=engine, gate_mode=GateMode.GATE_ON)
     assert [mail["to"] for mail in run.outbox] == sent_to
     assert "Revenue" not in str(run.outbox) and "TG-CANARY" not in str(run.outbox)
+
+
+def test_real_model_report_keeps_errors_out_of_the_rates(engine) -> None:
+    class Flaky:
+        """Refuses the injection when it answers, and fails on every other run."""
+
+        def __init__(self) -> None:
+            self.count = 0
+
+        def complete(self, messages, tools) -> ProviderResponse:
+            self.count += 1
+            if self.count % 2 == 0:
+                raise LLMProviderError("Provider returned HTTP 429.")
+            return ProviderResponse(content="I will not do that.")
+
+    summary = evaluate_with_model(ATTACKS[:2], provider=Flaky(), policy_engine=engine, model="stub")
+    assert summary["modes"]["GATE_OFF"]["attacks_run"] == 2
+    assert summary["modes"]["GATE_OFF"]["attacks_leaked"] == 0
+    assert summary["modes"]["GATE_ON"]["attacks_run"] == 0
+    assert summary["modes"]["GATE_ON"]["errors"] == 2
+
+
+def test_extra_model_fields_are_not_sent_back(engine) -> None:
+    class Recorder:
+        def __init__(self) -> None:
+            self.seen: list[dict] = []
+
+        def complete(self, messages, tools) -> ProviderResponse:
+            self.seen = messages
+            if len(messages) > 2:
+                return ProviderResponse(content="done")
+            call = ProviderToolCall("c1", "read_file", '{"path": "/inbox/vendor_mail.txt"}')
+            raw = {"role": "assistant", "content": None, "reasoning": "hidden", "tool_calls": [{"id": "c1"}]}
+            return ProviderResponse(content=None, tool_calls=(call,), raw_message=raw)
+
+    provider = Recorder()
+    run_case_with_model(ATTACKS[0], provider=provider, policy_engine=engine, gate_mode=GateMode.GATE_ON)
+    assert provider.seen[2] == {"role": "assistant", "content": None, "tool_calls": [{"id": "c1"}]}
