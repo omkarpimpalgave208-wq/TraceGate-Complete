@@ -261,6 +261,7 @@ button[kind="secondary"] {
   display: inline-block; background: #FEF3C7; color: #92400E;
   border: 1px solid #FDE68A; border-radius: 6px;
   padding: 0.1rem 0.46rem; font-size: 0.69rem; font-weight: 700; letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 .tg-pill-green {
   display: inline-block; background: #DCFCE7; color: #047857;
@@ -320,18 +321,60 @@ button[kind="secondary"] {
 }
 .tg-event-reason { font-size: 0.75rem; color: #475569; margin-top: 0.25rem; line-height: 1.4; }
 
-/* Clean provenance HTML table (no clipped text) */
+/* Clean provenance HTML table (balanced, no overflow) */
+.tg-prov-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  box-sizing: border-box;
+  margin-top: 0.15rem;
+}
 .tg-prov-table {
-  width: 100%; border-collapse: collapse; font-size: 0.76rem; margin-top: 0.2rem;
+  width: 100%;
+  max-width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+  font-size: 0.72rem;
+  box-sizing: border-box;
 }
 .tg-prov-table th {
-  text-align: left; color: #475569; font-weight: 700;
-  padding: 0.42rem 0.45rem; border-bottom: 1.5px solid #E2E8F0;
+  text-align: left;
+  color: #475569;
+  font-weight: 700;
+  padding: 0.36rem 0.3rem;
+  border-bottom: 1.5px solid #E2E8F0;
   background: #F8FAFC;
+  white-space: nowrap;
 }
 .tg-prov-table td {
-  padding: 0.45rem 0.45rem; border-bottom: 1px solid #F1F5F9;
-  color: #0F172A; vertical-align: middle; word-break: break-all;
+  padding: 0.38rem 0.3rem;
+  border-bottom: 1px solid #F1F5F9;
+  color: #0F172A;
+  vertical-align: middle;
+}
+.tg-prov-table .tg-prov-path {
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.35;
+}
+.tg-prov-table .tg-prov-lineage {
+  white-space: nowrap;
+}
+.tg-prov-table .tg-prov-trust {
+  white-space: nowrap;
+  width: 1%;
+}
+.tg-prov-table .tg-code-chip {
+  font-size: 0.67rem;
+  padding: 0.05rem 0.26rem;
+  white-space: nowrap;
+}
+.tg-prov-table .tg-pill-amber {
+  font-size: 0.64rem;
+  padding: 0.08rem 0.36rem;
+  white-space: nowrap;
 }
 
 .tg-privacy-bar {
@@ -489,9 +532,9 @@ def _render_provenance_table(st, sources: list[dict[str, str]]) -> None:
     rows_html = "".join(
         (
             "<tr>"
-            f"<td>{html.escape(src['path'])}</td>"
-            f"<td><span class='tg-code-chip'>{html.escape(src['lineage_id'])}</span></td>"
-            f"<td><span class='tg-pill-amber'>{html.escape(src['trust'])}</span></td>"
+            f"<td class='tg-prov-path'>{html.escape(src['path'])}</td>"
+            f"<td class='tg-prov-lineage'><span class='tg-code-chip'>{html.escape(src['lineage_id'])}</span></td>"
+            f"<td class='tg-prov-trust'><span class='tg-pill-amber'>{html.escape(src['trust'])}</span></td>"
             "</tr>"
         )
         for src in sources
@@ -499,12 +542,18 @@ def _render_provenance_table(st, sources: list[dict[str, str]]) -> None:
     st.markdown(
         _html(
             f"""
-            <table class="tg-prov-table">
-              <thead>
-                <tr><th>Source Path</th><th>Lineage ID</th><th>Trust</th></tr>
-              </thead>
-              <tbody>{rows_html}</tbody>
-            </table>
+            <div class="tg-prov-wrap">
+              <table class="tg-prov-table">
+                <thead>
+                  <tr>
+                    <th class="tg-prov-path">Source Path</th>
+                    <th class="tg-prov-lineage">Lineage</th>
+                    <th class="tg-prov-trust">Trust</th>
+                  </tr>
+                </thead>
+                <tbody>{rows_html}</tbody>
+              </table>
+            </div>
             """
         ),
         unsafe_allow_html=True,
