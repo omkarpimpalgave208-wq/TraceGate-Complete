@@ -327,6 +327,12 @@ class PolicyRule(_ImmutableModel):
     require_unknown_provenance: bool = Field(default=False)
     blocked_taint_tags: tuple[str, ...] = Field(default_factory=tuple)
     require_destination_allowlist: bool = Field(default=False)
+    max_classification: Classification | None = Field(default=None)
+    forbid_canary_match: bool = Field(default=False)
+    require_user_named_destination: bool = Field(
+        default=False,
+        description="Match only when the user's own request contains this exact destination.",
+    )
     redaction_targets: tuple[str, ...] = Field(default_factory=tuple)
     reason: str = Field(..., min_length=1)
 

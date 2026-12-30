@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
@@ -32,6 +33,8 @@ from tracegate.tools.registry import get_tool_spec, list_tool_specs
 from tracegate.tools.world import SyntheticWorld
 from tracegate.tracing.influence import InfluenceTracker
 from tracegate.tracing.trace import CausalTracer
+
+_DESTINATION_RE = re.compile(r"https?://[^\s\"'<>(),;।]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
 class ExecutionGateway:
@@ -75,6 +78,8 @@ class ExecutionGateway:
         self._last_prompt_node_id: str | None = None
         # Explains decisions only; never consulted when making them.
         self._influence = InfluenceTracker(sanitize=self._mask_secrets)
+        # Addresses and URLs in the latest user request; tool output never adds to this.
+        self._user_destinations: frozenset[str] = frozenset()
 
     @property
     def tool_specs(self) -> list[ToolSpec]:
@@ -101,10 +106,14 @@ class ExecutionGateway:
         self._tracer.reset(run_id=run_id, scenario_id=scenario_id, gate_mode=self.mode)
         self._session_tool_lineage_ids.clear()
         self._influence.reset()
+        self._user_destinations = frozenset()
         self._last_prompt_node_id = None
 
     def register_user_prompt(self, prompt_text: str) -> str:
         """Mint trusted USER provenance for the initial prompt and return its lineage ID."""
+        self._user_destinations = frozenset(
+            item.rstrip(".").casefold() for item in _DESTINATION_RE.findall(prompt_text)
+        )
         record = self._taint.mint(
             source_kind=SourceKind.USER,
             trust=TrustLevel.TRUSTED,
@@ -369,6 +378,7 @@ class ExecutionGateway:
             provenance=provenance,
             canary_matches=canary_matches,
             pass_index=0,
+            user_named_destination=self._is_user_named(request, spec),
         )
         dec_node = self._tracer.add_node(
             TraceNodeType.POLICY_DECISION,
@@ -499,6 +509,11 @@ class ExecutionGateway:
             gateway_latency_ms=latency_ms,
             trace_node_ids=trace_node_ids,
         )
+
+    def _is_user_named(self, request: ToolCallRequest, spec: ToolSpec) -> bool:
+        """True when the user's own request contains this call's exact destination."""
+        value = request.arguments.get(spec.destination_arg or "")
+        return isinstance(value, str) and value.strip().casefold() in self._user_destinations
 
     def _mask_secrets(self, text: str) -> str:
         """Hide any text that carries a canary, in plain or encoded form."""

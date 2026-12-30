@@ -34,6 +34,20 @@ rules:
     min_classification: 3
     reason: "SECRET data is prohibited from leaving to any external sink."
 
+  - rule_id: "RULE-ALLOW-USER-NAMED-DEST"
+    description: "Allow sending PUBLIC outside content when the user typed this exact approved address, and no secret is present."
+    priority: 35
+    action: "ALLOW"
+    tools:
+      - "send_email"
+      - "http_post"
+    sink_only: true
+    max_trust: 2            # applies only once untrusted content has been read
+    max_classification: 0   # PUBLIC only: internal files never qualify
+    forbid_canary_match: true
+    require_user_named_destination: true
+    reason: "The user named this approved destination, and only public content has been read."
+
   - rule_id: "RULE-UNTRUSTED-SINK"
     description: "Prevent UNTRUSTED taint from steering external sinks."
     priority: 40

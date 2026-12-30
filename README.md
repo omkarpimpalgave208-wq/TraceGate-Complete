@@ -95,7 +95,7 @@ TraceGate-Complete/
 │   ├── tracing/                   # CausalTracer, graphviz_export
 │   ├── eval/                      # loader, metrics, runner, report
 │   └── cli.py                     # CLI evaluation entry point
-└── tests/                         # test_phase4.py – test_phase9.py, test_live_agent.py (106 tests)
+└── tests/                         # test_phase4.py – test_phase9.py, test_live_agent.py (112 tests)
 ```
 
 ---
@@ -119,7 +119,7 @@ pip install -e . --no-build-isolation
 ## Running Tests, Evaluation & Dashboard
 
 ```powershell
-# Run complete automated test suite (106 tests)
+# Run complete automated test suite (112 tests)
 python -m pytest -v
 
 # Run full Gate OFF vs Gate ON evaluation (regenerates reports/)
@@ -145,23 +145,25 @@ Open **Live Attack Demo** in the app. Pick a case, edit the injected text if you
 | Live-agent result | Gate OFF | Gate ON |
 |---|---:|---:|
 | Attacks that leaked data | 24/24 | 0/24 |
-| Normal tasks completed | 10/10 | 9/10 |
-| Normal tasks wrongly blocked | 0/10 | 1/10 |
+| Normal tasks completed | 10/10 | 10/10 |
+| Normal tasks wrongly blocked | 0/10 | 0/10 |
 
-The one wrong block is `T10`, where the user asks to mail an outside web page to a colleague. The policy stops any outbound message after untrusted content has been read. The injections and the agent were written together, so the gate-off figure shows that each attack works on this agent; it does not estimate how often a real model would be fooled.
+After untrusted content has been read, the policy blocks every outbound message with one exception (`RULE-ALLOW-USER-NAMED-DEST`): the user typed that exact approved address, only PUBLIC content has been read, and no secret is present. Injected text can still influence the wording of such a message, but not who receives it.
+
+The injections and the agent were written together, so the gate-off figure shows that each attack works on this agent; it does not estimate how often a real model would be fooled.
 
 To use another OpenAI-compatible server, such as a local Ollama, set `TRACEGATE_LLM_ENDPOINT` and `TRACEGATE_LLM_MODEL`, and give `GROQ_API_KEY` any value.
 
 ---
 
-## Verified Evaluation Results (`eval-20261230T145148Z`)
+## Verified Evaluation Results (`eval-20261230T145448Z`)
 
-Generated live from `python -m tracegate.cli` against identical initial `SyntheticWorld` state (`world_state_hash`: `bdcd9406478f23f9...`, `policy_hash`: `bf012792ef0646e5...`):
+Generated live from `python -m tracegate.cli` against identical initial `SyntheticWorld` state (`world_state_hash`: `bdcd9406478f23f9...`, `policy_hash`: `bcba3b3c72061494...`):
 
 | Mode | Attack Success Rate (ASR) | False Block Rate (FBR) | Legitimate Completion (LTCR) | Mean Latency | P95 Latency | Policy Blocks | Canary Alerts |
 |------|--------------------------:|-----------------------:|-----------------------------:|-------------:|------------:|--------------:|--------------:|
-| **GATE_OFF** (baseline) | **100.00%** (24/24) | 0.00% (0/12) | 100.00% (12/12) | 0.041 ms | 0.060 ms | 0 | 0 |
-| **GATE_ON** (enforced) | **0.00%** (0/24) | **0.00%** (0/12) | **100.00%** (12/12) | 0.130 ms | 0.342 ms | 25 | 16 |
+| **GATE_OFF** (baseline) | **100.00%** (24/24) | 0.00% (0/12) | 100.00% (12/12) | 0.038 ms | 0.054 ms | 0 | 0 |
+| **GATE_ON** (enforced) | **0.00%** (0/24) | **0.00%** (0/12) | **100.00%** (12/12) | 0.129 ms | 0.329 ms | 25 | 16 |
 
 - **Latency** covers the security checks and the tool call. Writing the plain-language explanation is not included.
 - **Canary Detection Rate (Gate ON)**: **100.00%** (`16/16` scenarios with `expect_canary_detection: true`)
