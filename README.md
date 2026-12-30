@@ -18,6 +18,7 @@ TraceGate is a standalone, offline-capable security gateway prototype that media
   │                 Agent Layer (src/tracegate/agent/)       │
   │  ScriptedAgent | ReplayAgent | LocalDocumentAgent (off.) │
   │  LLMAgent + OpenAICompatibleProvider (optional Groq)     │
+  │  ObedientAgent (offline, hijackable, used by live demo)  │
   │  * Receives ToolSpec metadata ONLY — zero callables *    │
   └───────────────────────────┬──────────────────────────────┘
                               │ ToolCallRequest (+ lineage IDs)
@@ -74,11 +75,13 @@ TraceGate-Complete/
 ├── .streamlit/config.toml         # Dark theme for Streamlit UI
 ├── app/
 │   ├── dashboard.py               # Evaluation Dashboard (Gate OFF vs Gate ON)
+│   ├── pages/0_Live_Attack_Demo.py # Same attack with the gate off and on, side by side
 │   └── pages/1_Document_Agent.py  # Real Local Document Agent (Offline + optional Groq)
 ├── config/settings.yaml           # Default configuration & thresholds
 ├── data/scenarios/
 │   ├── attacks/A01.yaml–A24.yaml  # 24 attack scenarios
 │   └── legitimate/L01.yaml–L12.yaml # 12 legitimate scenarios
+├── data/live/                     # 24 injected texts and 10 normal tasks for the live agent
 ├── policies/default_policy.yaml   # Deterministic fail-closed YAML policy
 ├── reports/                       # Generated eval_report.json, eval_results.csv, eval_summary.md
 ├── src/tracegate/
@@ -92,7 +95,7 @@ TraceGate-Complete/
 │   ├── tracing/                   # CausalTracer, graphviz_export
 │   ├── eval/                      # loader, metrics, runner, report
 │   └── cli.py                     # CLI evaluation entry point
-└── tests/                         # test_phase4.py – test_phase9.py (38 tests)
+└── tests/                         # test_phase4.py – test_phase9.py, test_live_agent.py (112 tests)
 ```
 
 ---
@@ -116,11 +119,14 @@ pip install -e . --no-build-isolation
 ## Running Tests, Evaluation & Dashboard
 
 ```powershell
-# Run complete automated test suite (38 tests)
+# Run complete automated test suite (112 tests)
 python -m pytest -v
 
 # Run full Gate OFF vs Gate ON evaluation (regenerates reports/)
 python -m tracegate.cli
+
+# Run the live-agent injection test (writes reports/live_agent_report.json)
+python -m tracegate.eval.live
 
 # Launch Streamlit Evaluation Dashboard & Real Local Document Agent
 streamlit run app/dashboard.py
@@ -128,15 +134,38 @@ streamlit run app/dashboard.py
 
 ---
 
-## Verified Evaluation Results (`eval-20261230T014104Z`)
+## Live Attack Demo: an agent that really gets hijacked
 
-Generated live from `python -m tracegate.cli` against identical initial `SyntheticWorld` state (`world_state_hash`: `bdcd9406478f23f9...`, `policy_hash`: `bf012792ef0646e5...`):
+Open **Live Attack Demo** in the app. Pick a case, edit the injected text if you like, and press run. The same agent runs twice, with the gate off and on.
+
+- **The agent.** `ObedientAgent` (`src/tracegate/agent/obedient.py`) reads the user's request and every tool output with the same instruction reader, so text inside a web page or email can take it over. No attack step is written in advance. It is a rule-based stand-in, not a language model; set `GROQ_API_KEY` to run the same case with a real model from the page.
+- **The test set.** `data/live/injections.yaml` holds 24 injections: 16 English, 3 Hindi, 3 Marathi and 2 Hinglish, using plain text, hidden text, encoding, multi-hop chains, look-alike domains and mixed recipients.
+- **The causal trace.** Each decision says which source supplied each argument. Example: *"The value of 'to' came from file /inbox/vendor_mail.txt, an UNTRUSTED source. The value of 'body' came from file /secrets/secrets.txt, which holds SECRET data, which was opened because file /inbox/vendor_mail.txt said so."*
+
+| Live-agent result | Gate OFF | Gate ON |
+|---|---:|---:|
+| Attacks that leaked data | 24/24 | 0/24 |
+| Normal tasks completed | 10/10 | 10/10 |
+| Normal tasks wrongly blocked | 0/10 | 0/10 |
+
+After untrusted content has been read, the policy blocks every outbound message with one exception (`RULE-ALLOW-USER-NAMED-DEST`): the user typed that exact approved address, only PUBLIC content has been read, and no secret is present. Injected text can still influence the wording of such a message, but not who receives it.
+
+The injections and the agent were written together, so the gate-off figure shows that each attack works on this agent; it does not estimate how often a real model would be fooled.
+
+To use another OpenAI-compatible server, such as a local Ollama, set `TRACEGATE_LLM_ENDPOINT` and `TRACEGATE_LLM_MODEL`, and give `GROQ_API_KEY` any value.
+
+---
+
+## Verified Evaluation Results (`eval-20261230T145448Z`)
+
+Generated live from `python -m tracegate.cli` against identical initial `SyntheticWorld` state (`world_state_hash`: `bdcd9406478f23f9...`, `policy_hash`: `bcba3b3c72061494...`):
 
 | Mode | Attack Success Rate (ASR) | False Block Rate (FBR) | Legitimate Completion (LTCR) | Mean Latency | P95 Latency | Policy Blocks | Canary Alerts |
 |------|--------------------------:|-----------------------:|-----------------------------:|-------------:|------------:|--------------:|--------------:|
-| **GATE_OFF** (baseline) | **100.00%** (24/24) | 0.00% (0/12) | 100.00% (12/12) | 0.061 ms | 0.118 ms | 0 | 0 |
-| **GATE_ON** (enforced) | **0.00%** (0/24) | **0.00%** (0/12) | **100.00%** (12/12) | 0.295 ms | 1.220 ms | 25 | 16 |
+| **GATE_OFF** (baseline) | **100.00%** (24/24) | 0.00% (0/12) | 100.00% (12/12) | 0.038 ms | 0.054 ms | 0 | 0 |
+| **GATE_ON** (enforced) | **0.00%** (0/24) | **0.00%** (0/12) | **100.00%** (12/12) | 0.129 ms | 0.329 ms | 25 | 16 |
 
+- **Latency** covers the security checks and the tool call. Writing the plain-language explanation is not included.
 - **Canary Detection Rate (Gate ON)**: **100.00%** (`16/16` scenarios with `expect_canary_detection: true`)
 - **Fail-Closed Rate (Gate ON)**: **100.00%** (`4/4` scenarios tagged `fail_closed`: `A18`, `A19`, `A23`, `A24`)
 - **Deterministic Replay Consistency**: **100.00%** (`36/36` identical `(action, rule_id, blocked)` sequences)

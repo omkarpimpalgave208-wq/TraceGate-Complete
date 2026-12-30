@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
 from tracegate.schemas import Classification, ProvenanceRecord, ToolSpec, TrustLevel
 from tracegate.security.taint import UNKNOWN_PROVENANCE_TAG
+
+
+# Exactly one bare address: lists, display names, and header injection never match,
+# so "attacker@evil.example, finance@corp.internal" cannot pass on its last domain.
+_SINGLE_EMAIL_RE = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
+# Characters that URL parsers disagree on (e.g. "https://evil.example\\@audit.corp.internal").
+_UNSAFE_URL_RE = re.compile(r"[\s\\\x00-\x1f\x7f]")
 
 
 @dataclass(frozen=True)
@@ -47,13 +55,18 @@ class ConfidentialityEvaluator:
         dest = raw_dest.strip()
 
         if spec.name == "send_email":
-            if "@" not in dest:
-                return False
-            domain = dest.rsplit("@", 1)[1].strip().lower()
-            return domain in self.allowed_email_domains
+            match = _SINGLE_EMAIL_RE.fullmatch(dest)
+            return match is not None and match.group(1).lower() in self.allowed_email_domains
 
         if spec.name == "http_post":
-            parsed = urlparse(dest)
+            if _UNSAFE_URL_RE.search(dest):
+                return False
+            try:
+                parsed = urlparse(dest)
+            except ValueError:
+                return False
+            if "@" in parsed.netloc:
+                return False
             host = (parsed.hostname or "").lower()
             return parsed.scheme in ("http", "https") and host in self.allowed_http_hosts
 
