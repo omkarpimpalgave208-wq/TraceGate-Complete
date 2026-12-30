@@ -151,12 +151,24 @@ def render_dashboard() -> None:
         page_title="TraceGate | AI Agent Security Gateway",
         page_icon=str(ROOT_DIR / "app" / "assets" / "tracegate-shield.svg"),
         layout="wide",
-        initial_sidebar_state="collapsed",
+        initial_sidebar_state="expanded",
     )
 
     st.markdown(
         """
         <style>
+        #MainMenu, footer, [data-testid="stDecoration"], [data-testid="stStatusWidget"], [data-testid="stToolbarActions"] {
+            visibility: hidden;
+            height: 0;
+            pointer-events: none;
+        }
+        [data-testid="stHeader"] {
+            background: transparent;
+            visibility: visible;
+        }
+        [data-testid="stSidebar"], [data-testid="stSidebarNav"], [data-testid="collapsedControl"], [data-testid="stSidebarCollapseButton"] {
+            visibility: visible;
+        }
         .block-container { padding-top: 1.5rem; padding-bottom: 2rem; max-width: 1220px; }
         .tg-subtle { color: #94a3b8; font-size: 0.9rem; }
         .tg-box {

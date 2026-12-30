@@ -209,7 +209,27 @@ def render_document_agent_page() -> None:
         page_title="TraceGate | AI Agent Security Gateway",
         page_icon=str(ROOT_DIR / "app" / "assets" / "tracegate-shield.svg"),
         layout="wide",
-        initial_sidebar_state="collapsed",
+        initial_sidebar_state="expanded",
+    )
+
+    st.markdown(
+        """
+        <style>
+        #MainMenu, footer, [data-testid="stDecoration"], [data-testid="stStatusWidget"], [data-testid="stToolbarActions"] {
+            visibility: hidden;
+            height: 0;
+            pointer-events: none;
+        }
+        [data-testid="stHeader"] {
+            background: transparent;
+            visibility: visible;
+        }
+        [data-testid="stSidebar"], [data-testid="stSidebarNav"], [data-testid="collapsedControl"], [data-testid="stSidebarCollapseButton"] {
+            visibility: visible;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
     )
 
     st.title("TraceGate — Real Local Document Agent")
