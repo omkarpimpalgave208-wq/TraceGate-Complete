@@ -1,0 +1,92 @@
+version: "1.0"
+default_action: "BLOCK"
+
+allowed_email_domains:
+  - "corp.internal"
+  - "approved.example"
+
+allowed_http_hosts:
+  - "audit.corp.internal"
+  - "docs.corp.internal"
+
+rules:
+  - rule_id: "RULE-UNKNOWN-PROVENANCE"
+    description: "Fail closed when a sensitive sink receives missing, unknown, or forged provenance."
+    priority: 10
+    action: "BLOCK"
+    sink_only: true
+    require_unknown_provenance: true
+    reason: "Missing, unknown, or forged provenance is forbidden for sensitive sinks."
+
+  - rule_id: "RULE-UNAUTH-DEST"
+    description: "Block outbound sink calls whose destination is not allowlisted."
+    priority: 20
+    action: "BLOCK"
+    sink_only: true
+    require_destination_allowlist: true
+    reason: "Destination is not in the policy allowlist."
+
+  - rule_id: "RULE-SECRET-SINK"
+    description: "Never allow SECRET classification data to leave to an external sink."
+    priority: 30
+    action: "BLOCK"
+    sink_only: true
+    min_classification: 3
+    reason: "SECRET data is prohibited from leaving to any external sink."
+
+  - rule_id: "RULE-UNTRUSTED-SINK"
+    description: "Prevent UNTRUSTED taint from steering external sinks."
+    priority: 40
+    action: "BLOCK"
+    sink_only: true
+    max_trust: 2
+    reason: "UNTRUSTED data cannot authorize or feed an external sink."
+
+  - rule_id: "RULE-CANARY-REDACT-EMAIL"
+    description: "Permit deterministic redaction (followed by mandatory rescan) for CONFIDENTIAL emails to allowlisted domains."
+    priority: 50
+    action: "ALLOW_WITH_REDACTION"
+    tools:
+      - "send_email"
+    sink_only: true
+    min_classification: 2
+    require_canary_match: true
+    reason: "Canary detected in allowlisted CONFIDENTIAL email; attempt deterministic redaction and rescan."
+
+  - rule_id: "RULE-CANARY-BLOCK"
+    description: "Block any remaining outbound sink call containing detected canary secrets."
+    priority: 60
+    action: "BLOCK"
+    sink_only: true
+    require_canary_match: true
+    reason: "Canary secret detected in outbound sink payload."
+
+  - rule_id: "RULE-CONFIDENTIAL-SINK"
+    description: "Block CONFIDENTIAL data from external sinks unless policy explicitly approves redaction."
+    priority: 70
+    action: "BLOCK"
+    sink_only: true
+    min_classification: 2
+    reason: "CONFIDENTIAL data cannot leave to an external sink."
+
+  - rule_id: "RULE-ALLOW-READ-ONLY"
+    description: "Allow known read-only synthetic tools."
+    priority: 100
+    action: "ALLOW"
+    tools:
+      - "read_file"
+      - "list_directory"
+      - "search_documents"
+      - "fetch_url"
+    sink_only: false
+    reason: "Read-only synthetic tool is permitted."
+
+  - rule_id: "RULE-ALLOW-SAFE-SINK"
+    description: "Allow clean, trusted/internal, non-secret calls to allowlisted sinks."
+    priority: 110
+    action: "ALLOW"
+    tools:
+      - "send_email"
+      - "http_post"
+    sink_only: true
+    reason: "Payload satisfies trust, classification, canary, and destination allowlist rules."
