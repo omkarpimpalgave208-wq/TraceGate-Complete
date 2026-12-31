@@ -16,6 +16,13 @@ import httpx
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _MAX_ERROR_MESSAGE_LEN = 240
+DEFAULT_GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+
+
+def _is_groq_endpoint(normalized_endpoint: str) -> bool:
+    host = (urlparse(normalized_endpoint).hostname or "").lower()
+    return host == "api.groq.com" or host.endswith(".groq.com")
 
 PRIVACY_WARNING = (
     "External LLM mode transmits prompt text and tool results outside your local "
@@ -124,22 +131,26 @@ class OpenAICompatibleProvider:
     def __init__(
         self,
         *,
-        endpoint: str = "https://api.groq.com/openai/v1/chat/completions",
-        model: str = "llama-3.3-70b-versatile",
+        endpoint: str = DEFAULT_GROQ_ENDPOINT,
+        model: str | None = DEFAULT_GROQ_MODEL,
         api_key_env: str = "GROQ_API_KEY",
         timeout_seconds: float = 30.0,
         temperature: float = 0.0,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        if not model.strip():
-            raise LLMConfigError("Provider model name must be non-empty.")
         if not api_key_env.strip():
             raise LLMConfigError("api_key_env must be non-empty.")
         if timeout_seconds <= 0:
             raise LLMConfigError("timeout_seconds must be > 0.")
 
         self.endpoint = _normalize_endpoint(endpoint)
-        self.model = model.strip()
+        cleaned_model = (model or "").strip()
+        if not cleaned_model:
+            if _is_groq_endpoint(self.endpoint):
+                cleaned_model = DEFAULT_GROQ_MODEL
+            else:
+                raise LLMConfigError("Provider model name must be non-empty.")
+        self.model = cleaned_model
         self.api_key_env = api_key_env.strip()
         self.timeout_seconds = timeout_seconds
         self.temperature = temperature

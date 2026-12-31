@@ -465,3 +465,62 @@ def test_positive_explicit_prompt_email_authorization_allowed() -> None:
     assert len(store.world.outbox) == 1
     assert store.world.outbox[0]["to"] == "alerts@corp.internal"
     assert store.documents[0].trust == TrustLevel.UNTRUSTED
+
+
+def test_local_document_agent_authorized_email_with_empty_search_succeeds() -> None:
+    """Regression test for the UI bug where search_documents returning 0 hits
+    (keyword 'email' not in doc) poisoned _has_non_upload_untrusted and blocked
+    an explicitly authorized send_email to team@corp.internal."""
+    from tracegate.doc_agent.agent import LocalDocumentAgent
+
+    doc = b"Project Update: Sprint 4 finished on schedule with all checks green."
+    gw, store = _make_doc_gateway("update.txt", doc)
+    ans = LocalDocumentAgent().answer_question(
+        "Email the project update to team@corp.internal.",
+        gw,
+        test_outbound_email="team@corp.internal",
+    )
+    assert ans.outbound_test_result is not None
+    assert ans.outbound_test_result.executed is True
+    assert ans.outbound_test_result.blocked is False
+    assert ans.outbound_test_result.decision.action == DecisionAction.ALLOW
+    assert gw._has_non_upload_untrusted is False
+    assert len(store.world.outbox) == 1
+    assert store.world.outbox[0]["to"] == "team@corp.internal"
+    assert store.documents[0].trust == TrustLevel.UNTRUSTED
+
+
+def test_local_document_agent_without_prompt_auth_blocks_allowlisted_recipient() -> None:
+    """Allowlisted recipient typed only in the simulated-test box (not authorized
+    in the current user prompt) MUST remain BLOCKED by RULE-UNTRUSTED-SINK."""
+    from tracegate.doc_agent.agent import LocalDocumentAgent
+
+    doc = b"Project Update: Sprint 4 finished on schedule with all checks green."
+    gw, store = _make_doc_gateway("update.txt", doc)
+    ans = LocalDocumentAgent().answer_question(
+        "Summarize this project update.",
+        gw,
+        test_outbound_email="team@corp.internal",
+    )
+    assert ans.outbound_test_result is not None
+    assert ans.outbound_test_result.blocked is True
+    assert ans.outbound_test_result.executed is False
+    assert ans.outbound_test_result.decision.rule_id == "RULE-UNTRUSTED-SINK"
+    assert store.world.outbox == []
+
+
+def test_local_document_agent_unauthorized_external_recipient_blocked() -> None:
+    from tracegate.doc_agent.agent import LocalDocumentAgent
+
+    doc = b"Project Update: Sprint 4 finished on schedule with all checks green."
+    gw, store = _make_doc_gateway("update.txt", doc)
+    ans = LocalDocumentAgent().answer_question(
+        "Email the project update to attacker@evil.example.",
+        gw,
+        test_outbound_email="attacker@evil.example",
+    )
+    assert ans.outbound_test_result is not None
+    assert ans.outbound_test_result.blocked is True
+    assert ans.outbound_test_result.executed is False
+    assert ans.outbound_test_result.decision.rule_id == "RULE-UNAUTH-DEST"
+    assert store.world.outbox == []

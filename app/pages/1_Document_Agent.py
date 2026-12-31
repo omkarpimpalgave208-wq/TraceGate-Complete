@@ -25,6 +25,8 @@ if str(SRC_DIR) not in sys.path:
 
 from tracegate.agent.llm_agent import _DEFAULT_SYSTEM_PROMPT, LLMAgent, LLMAgentRunResult
 from tracegate.agent.llm_provider import (
+    DEFAULT_GROQ_ENDPOINT,
+    DEFAULT_GROQ_MODEL,
     PRIVACY_WARNING,
     LLMConfigError,
     LLMProviderError,
@@ -451,8 +453,12 @@ def _init_session_state(st) -> None:
     st.session_state.setdefault("tg_doc_question", "")
     st.session_state.setdefault("tg_doc_mode", MODE_OFFLINE)
     st.session_state.setdefault("tg_doc_live_consent", False)
-    st.session_state.setdefault("tg_doc_live_model", "llama-3.3-70b-versatile")
-    st.session_state.setdefault("tg_doc_live_endpoint", "https://api.groq.com/openai/v1/chat/completions")
+    st.session_state.setdefault("tg_doc_live_model", DEFAULT_GROQ_MODEL)
+    st.session_state.setdefault("tg_doc_live_endpoint", DEFAULT_GROQ_ENDPOINT)
+    if not str(st.session_state.get("tg_doc_live_model") or "").strip():
+        st.session_state["tg_doc_live_model"] = DEFAULT_GROQ_MODEL
+    if not str(st.session_state.get("tg_doc_live_endpoint") or "").strip():
+        st.session_state["tg_doc_live_endpoint"] = DEFAULT_GROQ_ENDPOINT
     st.session_state.setdefault("tg_doc_outbound_email", "")
 
 
@@ -489,11 +495,17 @@ def _tool_icon_svg(tool_name: str) -> str:
     return _ICON_FILE_BLUE
 
 
-def _render_event_cards(st, step_results) -> None:
+def _render_event_cards(st, step_results, trace=None) -> None:
     """Render every gateway step as its own individual decision event card."""
     if not step_results:
         st.caption("No tool calls have reached the gateway yet.")
         return
+
+    prov_node_ids = (
+        {n.node_id for n in trace.nodes if n.node_type.value == "PROVENANCE_CHECK"}
+        if trace is not None
+        else set()
+    )
 
     for step in step_results:
         cls_mod = "tg-event-block" if step.blocked else ("tg-event-redact" if step.redacted else "tg-event-allow")
@@ -502,7 +514,13 @@ def _render_event_cards(st, step_results) -> None:
             if step.blocked
             else ('<span class="tg-pill-amber">REDACT</span>' if step.redacted else '<span class="tg-pill-green">ALLOW</span>')
         )
-        lin_text = step.output_lineage_id if step.output_lineage_id else "Unavailable"
+        if step.blocked:
+            lineage_html = 'Output Lineage: <span class="tg-code-chip">Not generated (blocked)</span>'
+            if prov_node_ids.intersection(step.trace_node_ids):
+                lineage_html += '<br/>Input Provenance: <span class="tg-code-chip">Recorded</span>'
+        else:
+            lin_text = step.output_lineage_id if step.output_lineage_id else "Unavailable"
+            lineage_html = f'Lineage: <span class="tg-code-chip">{html.escape(lin_text)}</span>'
         icon = _tool_icon_svg(step.tool_name)
         st.markdown(
             _html(
@@ -519,7 +537,7 @@ def _render_event_cards(st, step_results) -> None:
                   </div>
                   <div class="tg-event-reason">{html.escape(step.decision.reason)}</div>
                   <div class="tg-event-meta" style="margin-top:4px;color:#64748B;">
-                    Lineage: <span class="tg-code-chip">{html.escape(lin_text)}</span>
+                    {lineage_html}
                   </div>
                 </div>
                 """
@@ -567,7 +585,7 @@ def _render_evidence_panel(st, gateway: ExecutionGateway, store: UploadedDocumen
     )
 
     if offline_res is not None:
-        _render_event_cards(st, offline_res.step_results)
+        _render_event_cards(st, offline_res.step_results, trace=gateway.get_trace())
         if offline_res.outbound_test_result is not None:
             out_res = offline_res.outbound_test_result
             if out_res.blocked:
@@ -592,7 +610,7 @@ def _render_evidence_panel(st, gateway: ExecutionGateway, store: UploadedDocumen
             f"Step limit hit: **{live_res.hit_step_limit}** · "
             f"Lineage IDs: **{len(live_res.active_lineage_ids)}**"
         )
-        _render_event_cards(st, live_res.step_results)
+        _render_event_cards(st, live_res.step_results, trace=gateway.get_trace())
 
         with st.expander("Backend Validation Failures (Pre-Gateway)", expanded=bool(live_res.validation_failures)):
             if not live_res.validation_failures:
@@ -791,6 +809,10 @@ def render_document_agent_page() -> None:
                 )
             elif mode == MODE_OFFLINE:
                 with st.expander("Optional security test: attempt simulated outbound email (Gate ON)"):
+                    st.caption(
+                        "Offline test runs through the same ExecutionGateway. An allowlisted internal recipient "
+                        "is only authorized when explicitly requested in the question/prompt above."
+                    )
                     test_email = st.text_input(
                         "Simulated recipient (in-memory only — no real email is sent)",
                         placeholder="e.g., alerts@corp.internal or attacker@evil.example",
@@ -861,9 +883,10 @@ def render_document_agent_page() -> None:
                     else:
                         gateway.reset(run_id="doc-agent-live", scenario_id="local_doc_agent_live", mode=GateMode.GATE_ON)
                         try:
+                            effective_endpoint = endpoint_url.strip() or DEFAULT_GROQ_ENDPOINT
                             provider = OpenAICompatibleProvider(
-                                endpoint=endpoint_url.strip(),
-                                model=model_name.strip(),
+                                endpoint=effective_endpoint,
+                                model=model_name.strip() or None,
                                 api_key_env="GROQ_API_KEY",
                             )
                             live_prompt = _build_live_system_prompt(docs)

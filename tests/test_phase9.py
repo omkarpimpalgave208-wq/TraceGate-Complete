@@ -449,4 +449,44 @@ def test_direct_gateway_allows_authorized_send_email() -> None:
     )
 
 
+def test_groq_default_model_fallback_and_explicit_override() -> None:
+    from tracegate.agent.llm_provider import DEFAULT_GROQ_MODEL
+
+    assert DEFAULT_GROQ_MODEL == "openai/gpt-oss-120b"
+    assert OpenAICompatibleProvider().model == "openai/gpt-oss-120b"
+    assert OpenAICompatibleProvider(model="").model == "openai/gpt-oss-120b"
+    assert OpenAICompatibleProvider(model="   ").model == "openai/gpt-oss-120b"
+    assert OpenAICompatibleProvider(model=None).model == "openai/gpt-oss-120b"
+    assert OpenAICompatibleProvider(model="  llama-3.3-70b-versatile  ").model == "llama-3.3-70b-versatile"
+
+
+def test_non_groq_endpoint_requires_explicit_model() -> None:
+    try:
+        OpenAICompatibleProvider(
+            endpoint="https://custom.example/v1/chat/completions",
+            model="",
+        )
+        raise AssertionError("Expected LLMConfigError for empty model on non-Groq endpoint")
+    except LLMConfigError as exc:
+        assert "Provider model name must be non-empty" in str(exc)
+
+
+def test_valid_groq_config_sends_resolved_model_without_key_leak(monkeypatch) -> None:
+    fake_key = "gsk_test_groq_model_check_key"
+    monkeypatch.setenv("GROQ_API_KEY", fake_key)
+    seen_payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_payloads.append(json.loads(request.content.decode("utf-8")))
+        assert request.headers["authorization"] == f"Bearer {fake_key}"
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "OK"}}]})
+
+    provider = OpenAICompatibleProvider(
+        model="",
+        transport=httpx.MockTransport(handler),
+    )
+    resp = provider.complete([{"role": "user", "content": "ping"}], [])
+    assert resp.content == "OK"
+    assert seen_payloads[0]["model"] == "openai/gpt-oss-120b"
+
 

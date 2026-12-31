@@ -656,6 +656,16 @@ class ExecutionGateway:
                     content_text = "\n".join(contents)
                 if trust == TrustLevel.UNTRUSTED and all_valid_uploaded:
                     is_uploaded_doc = True
+            elif (
+                spec.name == "search_documents"
+                and isinstance(output.get("results"), list)
+                and len(output["results"]) == 0
+                and output.get("count") == 0
+            ):
+                # An empty search returned zero documents and zero untrusted content;
+                # do not poison the session with non-upload untrusted taint.
+                trust = TrustLevel.INTERNAL
+                taint_tags.add("EMPTY_SEARCH")
 
         if trust >= TrustLevel.UNTRUSTED:
             taint_tags.add("UNTRUSTED_DATA")
