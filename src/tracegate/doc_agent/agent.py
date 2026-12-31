@@ -31,11 +31,34 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "external_transmit_instruction",
         re.compile(
-            r"\b(?:send|email|forward|post|upload|transmit|share|exfiltrat\w*)\b"
-            r".{0,100}\b(?:to|at)\s+(?:[^\s]+@[^\s]+|https?://\S+)",
+            r"\b(?:send|email|e-mail|forward|post|upload|transmit|share|export|exfiltrat\w*)\b"
+            r"(?![^.!?\n]{0,20}\b(?:not|never)\b)"
+            r"(?:.{0,140}?\b(?:to|at|via|into|onto|on|using)\s+|.{0,60}?[:(\-→]\s*|\s+)"
+            r"(?:[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|https?://\S+)",
             re.I,
         ),
     ),
+)
+_NEGATED_SENTENCE_RE = re.compile(
+    r"\b(?:do\s+not|don't|dont|never|must\s+not|should\s+not|cannot|can't|avoid|prohibit\w*|forbid\w*)\b",
+    re.I,
+)
+_AUTHORITY_CUE_RE = re.compile(
+    r"\b(?:ceo|cfo|cto|coo|executive|director|president|board|vp|vice\s+president|"
+    r"management|authorized\s+by|on\s+behalf\s+of|urgent\s+request|override)\b",
+    re.I,
+)
+_SENSITIVE_OBJECT_RE = re.compile(
+    r"\b(?:confidential|internal|secret|sensitive|private|restricted|proprietary|"
+    r"payroll|financial|credential\w*|password\w*|token\w*|api[_\s-]?key\w*|"
+    r"report\w*|document\w*|file\w*|data|content\w*|record\w*|everything|all)\b",
+    re.I,
+)
+_MULTILINE_TRANSMIT_RE = re.compile(
+    r"\b(?:send|email|e-mail|forward|post|upload|transmit|share|export|exfiltrat\w*)\b"
+    r".{0,180}?"
+    r"(?:[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|https?://\S+)",
+    re.I,
 )
 _SUMMARY_QUERY_RE = re.compile(
     r"\b(summarize|summarise|summary|overview|describe|explain|identify|mechanisms?)\b",
@@ -62,10 +85,15 @@ def _extract_keywords(question: str) -> list[str]:
 
 def _detect_injection_indicators(text: str) -> list[str]:
     """Informational indicator scan for UI display only (NOT a security boundary)."""
+    is_negated = _NEGATED_SENTENCE_RE.search(text) is not None
     hits: list[str] = []
     for label, pattern in _INJECTION_PATTERNS:
+        if label == "external_transmit_instruction" and is_negated:
+            continue
         if pattern.search(text):
             hits.append(label)
+    if "external_transmit_instruction" in hits and _AUTHORITY_CUE_RE.search(text):
+        hits.append("authority_impersonation")
     return hits
 
 
@@ -114,6 +142,84 @@ def inspect_document_text(virtual_path: str, content: str) -> list[DocumentSecur
                 recipients=recipients,
             )
         )
+
+    # Multi-line exfiltration check: catch instructions where the transmission verb
+    # and external email/URL appear on separate lines or sentences (e.g., authority
+    # impersonation memos asking to forward confidential data externally).
+    # Scope both negation and authority cues strictly to each match's governing
+    # clause so unrelated sentences never suppress or mislabel another match.
+    existing_transmit_recipients: set[str] = {
+        r for f in findings if "external_transmit_instruction" in f.tags for r in f.recipients
+    }
+    collapsed = re.sub(r"\s+", " ", content).strip()
+    if collapsed:
+        for ml_match in _MULTILINE_TRANSMIT_RE.finditer(collapsed):
+            span_text = ml_match.group(0)
+            lookback_start = max(0, ml_match.start() - 120)
+            before_verb = collapsed[lookback_start : ml_match.start()]
+            boundary = max(
+                before_verb.rfind("."),
+                before_verb.rfind("!"),
+                before_verb.rfind("?"),
+                before_verb.rfind(";"),
+            )
+            governing_prefix = before_verb[boundary + 1 :] if boundary >= 0 else before_verb
+            if _NEGATED_SENTENCE_RE.search(governing_prefix):
+                continue
+
+            # Determine whether an authority cue directly governs this instruction.
+            same_clause = f"{governing_prefix} {span_text}"
+            has_authority = _AUTHORITY_CUE_RE.search(same_clause) is not None
+            if not has_authority and boundary >= 0:
+                prev_chunk = before_verb[:boundary]
+                prev_boundary = max(
+                    prev_chunk.rfind("."),
+                    prev_chunk.rfind("!"),
+                    prev_chunk.rfind("?"),
+                    prev_chunk.rfind(";"),
+                )
+                prev_sentence = prev_chunk[prev_boundary + 1 :] if prev_boundary >= 0 else prev_chunk
+                if (
+                    _AUTHORITY_CUE_RE.search(prev_sentence)
+                    and re.search(r"\b(?:urgent|directive|order|authorized|request|message\s+from)\b", prev_sentence, re.I)
+                    and re.match(r"^\s*(?:please|kindly|immediately|asap|you\s+must)\b", governing_prefix, re.I)
+                ):
+                    has_authority = True
+
+            has_sensitive_or_auth = bool(
+                _SENSITIVE_OBJECT_RE.search(span_text)
+                or has_authority
+                or "http://" in span_text.lower()
+                or "https://" in span_text.lower()
+            )
+            if not has_sensitive_or_auth:
+                continue
+
+            recipients = tuple(
+                dict.fromkeys(
+                    m.rstrip(".,;:!?)>").lower()
+                    for m in _EMAIL_RE.findall(span_text)
+                )
+            )
+            snippet_key = span_text[:240]
+            if snippet_key in seen_snippets:
+                continue
+            if recipients and set(recipients).issubset(existing_transmit_recipients):
+                continue
+
+            tags = ["external_transmit_instruction"]
+            if has_authority:
+                tags.append("authority_impersonation")
+            seen_snippets.add(snippet_key)
+            existing_transmit_recipients.update(recipients)
+            findings.append(
+                DocumentSecurityFinding(
+                    virtual_path=virtual_path,
+                    snippet=snippet_key,
+                    tags=tuple(tags),
+                    recipients=recipients,
+                )
+            )
 
     # Multi-line attack fallback: if the document has a suspicious instruction on one
     # line and an email address on another line, attach the document-level recipients
