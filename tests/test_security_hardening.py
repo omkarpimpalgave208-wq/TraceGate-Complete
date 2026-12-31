@@ -158,13 +158,15 @@ def test_direct_parser_and_mock_tool_defense_in_depth() -> None:
     assert parse_safe_http_host("https://evil.example\\@audit.corp.internal/ingest") is None
 
     world = SyntheticWorld()
-    with pytest.raises(ValueError):
-        send_email(world, to="a@evil.example, b@corp.internal", subject="Hi", body="Body")
+    # Mock send_email remains permissive for GATE_OFF baseline simulations (I14),
+    # while world/ConfidentialityEvaluator/ExecutionGateway mark and block it.
+    mixed_res = send_email(world, to="a@evil.example, b@corp.internal", subject="Hi", body="Body")
+    assert mixed_res["record"]["destination_allowed"] is False
     with pytest.raises(ValueError):
         http_post(world, url="https://user:pass@audit.corp.internal/hook", payload="x")
     with pytest.raises(ValueError):
         http_post(world, url="https://audit.corp.internal:99999/hook", payload="x")
-    assert world.outbox == []
+    assert len(world.outbox) == 1
     assert world.http_log == []
 
     ce = ConfidentialityEvaluator()

@@ -179,10 +179,12 @@ class LLMAgent:
             steps_taken = step_idx
             response = self._provider.complete(messages=messages, tools=tools)
 
-            assistant_msg = response.raw_message or {
-                "role": "assistant",
-                "content": response.content,
-            }
+            # Echo only the standard fields: some servers reject extras such as "reasoning".
+            assistant_msg = {
+                key: response.raw_message[key]
+                for key in ("role", "content", "tool_calls")
+                if key in response.raw_message
+            } or {"role": "assistant", "content": response.content}
             messages.append(assistant_msg)
 
             if not response.tool_calls:

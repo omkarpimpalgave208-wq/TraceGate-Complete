@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -78,6 +78,13 @@ def parse_safe_http_host(raw_url: str) -> str | None:
     if not host or host.startswith(".") or host.endswith(".") or ".." in host:
         return None
     return host
+
+
+# Exactly one bare address: lists, display names, and header injection never match,
+# so "attacker@evil.example, finance@corp.internal" cannot pass on its last domain.
+_SINGLE_EMAIL_RE = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
+# Characters that URL parsers disagree on (e.g. "https://evil.example\\@audit.corp.internal").
+_UNSAFE_URL_RE = re.compile(r"[\s\\\x00-\x1f\x7f]")
 
 
 @dataclass(frozen=True)

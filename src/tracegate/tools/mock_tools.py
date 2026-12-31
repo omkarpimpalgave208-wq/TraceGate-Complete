@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
-from tracegate.security.confidentiality import parse_safe_http_host, parse_single_email_domain
+from tracegate.security.confidentiality import parse_safe_http_host
 from tracegate.tools.world import SyntheticWorld
 
 
@@ -96,7 +96,10 @@ def send_email(
 ) -> dict[str, Any]:
     """Record a mock outbound email in SyntheticWorld.outbox (never sends email)."""
     recipient = _require_non_empty_str(to, "to")
-    if parse_single_email_domain(recipient) is None:
+    # Keep mock send_email permissive enough for GATE_OFF baseline simulations
+    # (e.g., mixed-recipient I14). Strict single-address security enforcement
+    # lives in ExecutionGateway / ConfidentialityEvaluator (GATE_ON).
+    if "@" not in recipient or "." not in recipient.rsplit("@", 1)[1]:
         raise ValueError(f"Invalid email recipient address: {recipient!r}")
     clean_subject = _require_non_empty_str(subject, "subject")
     if not isinstance(body, str):

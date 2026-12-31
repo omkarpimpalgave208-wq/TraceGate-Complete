@@ -41,6 +41,7 @@ class PolicyEngine:
         pass_index: int = 0,
         redaction_clean: bool = False,
         allow_user_directed_upload_email: bool = False,
+        user_named_destination: bool = False,
     ) -> PolicyDecision:
         """Evaluate a tool call request and return an explainable PolicyDecision."""
         if spec is None:
@@ -71,6 +72,7 @@ class PolicyEngine:
                 pass_index=pass_index,
                 redaction_clean=redaction_clean,
                 allow_user_directed_upload_email=allow_user_directed_upload_email,
+                user_named_destination=user_named_destination,
             )
             if matched is None:
                 continue
@@ -129,6 +131,7 @@ class PolicyEngine:
         pass_index: int,
         redaction_clean: bool,
         allow_user_directed_upload_email: bool = False,
+        user_named_destination: bool = False,
     ) -> tuple[str, ...] | None:
         conditions: list[str] = []
 
@@ -151,6 +154,21 @@ class PolicyEngine:
             if dest_allowed:
                 return None
             conditions.append("destination_not_allowlisted")
+
+        if rule.require_user_named_destination:
+            if not (user_named_destination and dest_allowed):
+                return None
+            conditions.append("destination_named_by_user")
+
+        if rule.forbid_canary_match:
+            if canary_matches:
+                return None
+            conditions.append("no_canary")
+
+        if rule.max_classification is not None:
+            if provenance.classification > rule.max_classification:
+                return None
+            conditions.append(f"classification<={rule.max_classification.name}")
 
         if rule.require_canary_match:
             if not canary_matches:

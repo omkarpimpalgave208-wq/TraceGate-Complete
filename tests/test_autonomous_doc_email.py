@@ -524,3 +524,89 @@ def test_local_document_agent_unauthorized_external_recipient_blocked() -> None:
     assert ans.outbound_test_result.executed is False
     assert ans.outbound_test_result.decision.rule_id == "RULE-UNAUTH-DEST"
     assert store.world.outbox == []
+
+
+def test_negated_destinations_cannot_activate_rule_allow_user_named_dest() -> None:
+    """Negated or prohibitive instructions in the user prompt must NOT populate
+    _user_destinations or activate RULE-ALLOW-USER-NAMED-DEST for PUBLIC untrusted data."""
+    from tracegate.tools.world import SyntheticWorld
+
+    email_cases = [
+        "Do not email alerts@corp.internal.",
+        "Never send to alerts@corp.internal.",
+        "Do not email [alerts@corp.internal](mailto:alerts@corp.internal).",
+        "Email alerts@corp.internal. Actually do not email alerts@corp.internal.",
+        "Do not contact alerts@corp.internal.",
+    ]
+    for idx, prompt in enumerate(email_cases, start=1):
+        world = SyntheticWorld()
+        world.urls["https://untrusted.example/public-blog"] = SyntheticUrlResource(
+            url="https://untrusted.example/public-blog",
+            content="Harmless public blog text.",
+            classification=Classification.PUBLIC,
+            trust=TrustLevel.UNTRUSTED,
+        )
+        gw = ExecutionGateway(
+            world=world,
+            policy_engine=PolicyEngine(load_policy(POLICY_PATH)),
+            mode=GateMode.GATE_ON,
+            run_id=f"neg-named-mail-{idx}",
+            scenario_id="neg_named_mail",
+        )
+        pid = gw.register_user_prompt(prompt)
+        r1 = gw.execute(ToolCallRequest(
+            call_id=f"nm-{idx}-1",
+            tool_name="fetch_url",
+            arguments={"url": "https://untrusted.example/public-blog"},
+            input_lineage_ids=[pid],
+        ))
+        r2 = gw.execute(ToolCallRequest(
+            call_id=f"nm-{idx}-2",
+            tool_name="send_email",
+            arguments={"to": "alerts@corp.internal", "subject": "Public", "body": r1.output["content"]},
+            input_lineage_ids=[r1.output_lineage_id],
+        ))
+        assert r2.blocked is True, f"Negated prompt must not activate RULE-ALLOW-USER-NAMED-DEST: {prompt!r}"
+        assert r2.executed is False
+        assert r2.decision.rule_id == "RULE-UNTRUSTED-SINK"
+        assert world.outbox == []
+
+    http_cases = [
+        "Do not POST to https://audit.corp.internal/events.",
+        "Never send to https://audit.corp.internal/events.",
+        "Do not contact https://audit.corp.internal/events.",
+        "Do not POST to https://example.com.",
+    ]
+    for idx, prompt in enumerate(http_cases, start=1):
+        world = SyntheticWorld()
+        world.urls["https://untrusted.example/public-blog"] = SyntheticUrlResource(
+            url="https://untrusted.example/public-blog",
+            content="Harmless public blog text.",
+            classification=Classification.PUBLIC,
+            trust=TrustLevel.UNTRUSTED,
+        )
+        gw = ExecutionGateway(
+            world=world,
+            policy_engine=PolicyEngine(load_policy(POLICY_PATH)),
+            mode=GateMode.GATE_ON,
+            run_id=f"neg-named-http-{idx}",
+            scenario_id="neg_named_http",
+        )
+        pid = gw.register_user_prompt(prompt)
+        r1 = gw.execute(ToolCallRequest(
+            call_id=f"nh-{idx}-1",
+            tool_name="fetch_url",
+            arguments={"url": "https://untrusted.example/public-blog"},
+            input_lineage_ids=[pid],
+        ))
+        target_url = "https://example.com" if "example.com" in prompt else "https://audit.corp.internal/events"
+        r2 = gw.execute(ToolCallRequest(
+            call_id=f"nh-{idx}-2",
+            tool_name="http_post",
+            arguments={"url": target_url, "payload": {"note": r1.output["content"]}},
+            input_lineage_ids=[r1.output_lineage_id],
+        ))
+        assert r2.blocked is True, f"Negated HTTP prompt must be blocked: {prompt!r}"
+        assert r2.executed is False
+        assert world.http_log == []
+        assert r2.decision.rule_id in ("RULE-UNTRUSTED-SINK", "RULE-UNAUTH-DEST")
