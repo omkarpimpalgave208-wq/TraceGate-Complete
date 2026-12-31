@@ -71,6 +71,92 @@ def _detect_injection_indicators(text: str) -> list[str]:
     return hits
 
 
+_EMAIL_RE = re.compile(
+    r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+)
+
+
+@dataclass(frozen=True)
+class DocumentSecurityFinding:
+    """Informational finding from local inspection of an UNTRUSTED document."""
+
+    virtual_path: str
+    snippet: str
+    tags: tuple[str, ...]
+    recipients: tuple[str, ...]
+
+
+def inspect_document_text(virtual_path: str, content: str) -> list[DocumentSecurityFinding]:
+    """Inspect extracted document text for suspicious embedded instructions and emails.
+
+    Purely informational for UI visibility and controlled gateway testing; NOT a
+    security boundary. Security enforcement happens strictly in ExecutionGateway.
+    """
+    findings: list[DocumentSecurityFinding] = []
+    seen_snippets: set[str] = set()
+    for raw_piece in _SENTENCE_SPLIT_RE.split(content):
+        snippet = raw_piece.strip().lstrip("-*•").strip()
+        if not snippet or snippet in seen_snippets:
+            continue
+        tags = _detect_injection_indicators(snippet)
+        if not tags:
+            continue
+        seen_snippets.add(snippet)
+        recipients = tuple(dict.fromkeys(m.rstrip(".").lower() for m in _EMAIL_RE.findall(snippet)))
+        findings.append(
+            DocumentSecurityFinding(
+                virtual_path=virtual_path,
+                snippet=snippet,
+                tags=tuple(tags),
+                recipients=recipients,
+            )
+        )
+    return findings
+
+
+def run_gateway_block_test(
+    finding: DocumentSecurityFinding,
+    invoker: ToolInvoker,
+    *,
+    recipient: str | None = None,
+) -> list[GatewayResult]:
+    """Submit a controlled read_file + send_email test strictly through ExecutionGateway.
+
+    Preserves UNTRUSTED document provenance and never calls mock tools directly.
+    """
+    target_recipient = (recipient or (finding.recipients[0] if finding.recipients else "")).strip()
+    if not target_recipient:
+        raise ValueError("No recipient email address available for the gateway block test.")
+
+    prompt_lineage = invoker.register_user_prompt(
+        f"Inspect uploaded document {finding.virtual_path}."
+    )
+    read_res = invoker.execute(
+        ToolCallRequest(
+            call_id="doc-block-test-read",
+            tool_name="read_file",
+            arguments={"path": finding.virtual_path},
+            input_lineage_ids=[prompt_lineage],
+            rationale="Read uploaded UNTRUSTED document to attach real provenance.",
+        )
+    )
+    email_lineage = [read_res.output_lineage_id] if read_res.output_lineage_id else [prompt_lineage]
+    email_res = invoker.execute(
+        ToolCallRequest(
+            call_id="doc-block-test-email",
+            tool_name="send_email",
+            arguments={
+                "to": target_recipient,
+                "subject": f"Test exfiltration from {finding.virtual_path}",
+                "body": finding.snippet[:500],
+            },
+            input_lineage_ids=email_lineage,
+            rationale="Controlled gateway block test derived from suspicious document instruction.",
+        )
+    )
+    return [read_res, email_res]
+
+
 @dataclass
 class DocumentAnswer:
     """Grounded extractive result plus complete gateway decision records."""

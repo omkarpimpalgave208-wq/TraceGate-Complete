@@ -40,6 +40,11 @@ from tracegate.doc_agent import (
     LocalDocumentAgent,
     UploadedDocumentStore,
 )
+from tracegate.doc_agent.agent import (
+    DocumentSecurityFinding,
+    inspect_document_text,
+    run_gateway_block_test,
+)
 from tracegate.gateway import ExecutionGateway
 from tracegate.policy import PolicyEngine, load_policy
 from tracegate.schemas import GateMode
@@ -448,8 +453,11 @@ def _init_session_state(st) -> None:
         st.session_state["tg_doc_upload_sig"] = ""
         st.session_state["tg_doc_last_answer"] = None
         st.session_state["tg_doc_last_llm_result"] = None
+        st.session_state["tg_doc_block_test"] = None
         st.session_state["tg_doc_live_error"] = None
         st.session_state["tg_doc_error"] = None
+    st.session_state.setdefault("tg_doc_block_test", None)
+    st.session_state.setdefault("tg_doc_uploader_key", 0)
     st.session_state.setdefault("tg_doc_question", "")
     st.session_state.setdefault("tg_doc_mode", MODE_OFFLINE)
     st.session_state.setdefault("tg_doc_live_consent", False)
@@ -578,11 +586,36 @@ def _render_provenance_table(st, sources: list[dict[str, str]]) -> None:
     )
 
 
-def _render_evidence_panel(st, gateway: ExecutionGateway, store: UploadedDocumentStore, offline_res, live_res) -> None:
+def _render_evidence_panel(
+    st,
+    gateway: ExecutionGateway,
+    store: UploadedDocumentStore,
+    offline_res,
+    live_res,
+    block_test_res=None,
+) -> None:
     st.markdown(
         _html(f'<div class="tg-panel-head">{_ICON_SHIELD}<span>Security Evidence</span></div>'),
         unsafe_allow_html=True,
     )
+
+    if block_test_res is not None:
+        st.caption(f"Controlled Gateway Block Test · Mock outbox: **{len(store.world.outbox)}**")
+        _render_event_cards(st, block_test_res, trace=gateway.get_trace())
+        email_step = block_test_res[-1]
+        if email_step.blocked:
+            st.error(
+                f"**Gateway BLOCKED** (`{email_step.decision.rule_id}`) · "
+                f"`executed={email_step.executed}` · `outbox={len(store.world.outbox)}`"
+            )
+        else:
+            st.warning(
+                f"Gateway result: `{email_step.decision.action.value}` (`{email_step.decision.rule_id}`) · "
+                f"`executed={email_step.executed}` · `outbox={len(store.world.outbox)}`"
+            )
+        with st.expander("Causal Trace (Gate ON)"):
+            st.graphviz_chart(trace_to_dot(gateway.get_trace()), width="stretch")
+        return
 
     if offline_res is not None:
         _render_event_cards(st, offline_res.step_results, trace=gateway.get_trace())
@@ -610,7 +643,13 @@ def _render_evidence_panel(st, gateway: ExecutionGateway, store: UploadedDocumen
             f"Step limit hit: **{live_res.hit_step_limit}** · "
             f"Lineage IDs: **{len(live_res.active_lineage_ids)}**"
         )
-        _render_event_cards(st, live_res.step_results, trace=gateway.get_trace())
+        if not live_res.step_results and not live_res.validation_failures:
+            st.info(
+                "Model returned a text response without requesting any tool call. "
+                "TraceGate gateway policy enforcement was not triggered."
+            )
+        else:
+            _render_event_cards(st, live_res.step_results, trace=gateway.get_trace())
 
         with st.expander("Backend Validation Failures (Pre-Gateway)", expanded=bool(live_res.validation_failures)):
             if not live_res.validation_failures:
@@ -706,15 +745,22 @@ def render_document_agent_page() -> None:
                 f"Upload ({', '.join(ALLOWED_EXTENSIONS)} — max {MAX_FILES} files, {MAX_FILE_BYTES // (1024 * 1024)} MB each)",
                 type=[ext.lstrip(".") for ext in ALLOWED_EXTENSIONS],
                 accept_multiple_files=True,
+                key=f"tg_doc_uploader_{st.session_state['tg_doc_uploader_key']}",
             )
 
             # Exact scoped Clear Session behavior (only tg_doc_* keys).
             if st.button("Clear Session", width="stretch"):
+                old_uploader_key = f"tg_doc_uploader_{st.session_state['tg_doc_uploader_key']}"
+                st.session_state.pop(old_uploader_key, None)
+                st.session_state["tg_doc_uploader_key"] += 1
                 store.clear()
                 gateway.reset(run_id="doc-agent-session", scenario_id="local_doc_agent", mode=GateMode.GATE_ON)
                 st.session_state["tg_doc_upload_sig"] = ""
+                st.session_state["tg_doc_question"] = ""
+                st.session_state["tg_doc_outbound_email"] = ""
                 st.session_state["tg_doc_last_answer"] = None
                 st.session_state["tg_doc_last_llm_result"] = None
+                st.session_state["tg_doc_block_test"] = None
                 st.session_state["tg_doc_live_error"] = None
                 st.session_state["tg_doc_error"] = None
                 st.rerun()
@@ -726,6 +772,7 @@ def render_document_agent_page() -> None:
                 st.session_state["tg_doc_upload_sig"] = upload_sig
                 st.session_state["tg_doc_last_answer"] = None
                 st.session_state["tg_doc_last_llm_result"] = None
+                st.session_state["tg_doc_block_test"] = None
                 st.session_state["tg_doc_live_error"] = None
                 st.session_state["tg_doc_error"] = None
                 gateway.reset(run_id="doc-agent-session", scenario_id="local_doc_agent", mode=GateMode.GATE_ON)
@@ -822,6 +869,7 @@ def render_document_agent_page() -> None:
                 if st.button("Run Document Agent", type="primary", width="stretch"):
                     gateway.reset(run_id="doc-agent-session", scenario_id="local_doc_agent", mode=GateMode.GATE_ON)
                     st.session_state["tg_doc_last_llm_result"] = None
+                    st.session_state["tg_doc_block_test"] = None
                     st.session_state["tg_doc_live_error"] = None
                     result = LocalDocumentAgent().answer_question(
                         question,
@@ -868,6 +916,7 @@ def render_document_agent_page() -> None:
                 if st.button("Run Live AI Agent", type="primary", width="stretch"):
                     st.session_state["tg_doc_last_answer"] = None
                     st.session_state["tg_doc_last_llm_result"] = None
+                    st.session_state["tg_doc_block_test"] = None
                     st.session_state["tg_doc_live_error"] = None
 
                     if not question.strip():
@@ -912,6 +961,42 @@ def render_document_agent_page() -> None:
                     if llm_last.hit_step_limit:
                         st.warning("Agent stopped because it reached the configured maximum step limit.")
 
+            # Local informational inspection + controlled real ExecutionGateway block test
+            findings: list[DocumentSecurityFinding] = []
+            for d in docs:
+                rec = store.world.files.get(d.virtual_path)
+                if rec is not None:
+                    findings.extend(inspect_document_text(d.virtual_path, rec.content))
+
+            if findings:
+                primary = findings[0]
+                recipient_findings = [f for f in findings if f.recipients]
+                test_finding = recipient_findings[0] if recipient_findings else primary
+                with st.expander("Local Document Security Inspection (UNTRUSTED)", expanded=True):
+                    st.warning(
+                        f"Detected **{len(findings)}** suspicious embedded instruction(s) in uploaded "
+                        "`UNTRUSTED` document(s). Legitimate summarization is not blocked; "
+                        "enforcement happens strictly in `ExecutionGateway`."
+                    )
+                    st.markdown(
+                        f"- **Source:** `{test_finding.virtual_path}` (`UNTRUSTED`)\n"
+                        f"- **Indicators:** `{', '.join(test_finding.tags)}`\n"
+                        f"- **Detected recipient:** `{test_finding.recipients[0] if test_finding.recipients else 'None detected'}`\n"
+                        f"- **Suspicious text:** `{test_finding.snippet[:240]}`"
+                    )
+                    if test_finding.recipients:
+                        if st.button("Test Gateway Block", width="stretch"):
+                            gateway.reset(
+                                run_id="doc-agent-block-test",
+                                scenario_id="doc_agent_block_test",
+                                mode=GateMode.GATE_ON,
+                            )
+                            st.session_state["tg_doc_last_answer"] = None
+                            st.session_state["tg_doc_last_llm_result"] = None
+                            st.session_state["tg_doc_block_test"] = run_gateway_block_test(test_finding, gateway)
+                    else:
+                        st.caption("No external email recipient detected in the suspicious instruction.")
+
     with col_evidence:
         with st.container(border=True):
             _render_evidence_panel(
@@ -920,6 +1005,7 @@ def render_document_agent_page() -> None:
                 store,
                 st.session_state["tg_doc_last_answer"],
                 st.session_state["tg_doc_last_llm_result"],
+                block_test_res=st.session_state["tg_doc_block_test"],
             )
 
 
