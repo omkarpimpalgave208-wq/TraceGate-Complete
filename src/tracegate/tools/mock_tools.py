@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
+from tracegate.security.confidentiality import parse_safe_http_host, parse_single_email_domain
 from tracegate.tools.world import SyntheticWorld
 
 
@@ -95,7 +96,7 @@ def send_email(
 ) -> dict[str, Any]:
     """Record a mock outbound email in SyntheticWorld.outbox (never sends email)."""
     recipient = _require_non_empty_str(to, "to")
-    if "@" not in recipient or "." not in recipient.rsplit("@", 1)[1]:
+    if parse_single_email_domain(recipient) is None:
         raise ValueError(f"Invalid email recipient address: {recipient!r}")
     clean_subject = _require_non_empty_str(subject, "subject")
     if not isinstance(body, str):
@@ -117,8 +118,7 @@ def http_post(
 ) -> dict[str, Any]:
     """Record a mock outbound HTTP POST in SyntheticWorld.http_log (never hits network)."""
     target = _require_non_empty_str(url, "url")
-    parsed = urlparse(target)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    if parse_safe_http_host(target) is None:
         raise ValueError(f"Invalid HTTP POST URL: {target!r}")
     if not isinstance(payload, (dict, str)):
         raise ValueError("Argument 'payload' must be a dict or string.")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
@@ -24,8 +25,57 @@ from tracegate.schemas import (
     TrustLevel,
 )
 from tracegate.security.canary import CanaryScanner
+from tracegate.security.confidentiality import parse_single_email_domain
 from tracegate.security.redactor import DeterministicRedactor
 from tracegate.security.taint import TaintTracker
+
+_PROMPT_EMAIL_RE = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+")
+_PROMPT_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+|;\s*")
+_PROMPT_NEGATION_RE = re.compile(
+    r"\b(do\s+not|don't|dont|never|not|no|avoid|forbid|forbidden|prohibit\w*|"
+    r"without|refuse|prevent|stop|cancel|block|cannot|can't|cant|shouldn't|mustn't|won't)\b",
+    re.I,
+)
+_PROMPT_AUTH_VERB_RE = re.compile(
+    r"\b(email|e-mail|mail|send|forward|share|deliver|notify|report)\b",
+    re.I,
+)
+
+
+def _extract_authorized_prompt_emails(prompt_text: str) -> frozenset[str]:
+    """Conservatively extract explicitly authorized email recipients from a trusted prompt.
+
+    - Any email mentioned in a prohibited/negated clause is explicitly denied
+      (even if also mentioned positively elsewhere in the same prompt).
+    - Only emails preceded by an explicit sending verb in a non-negated clause
+      are authorized; ambiguous mentions are not authorized.
+    """
+    authorized: set[str] = set()
+    prohibited: set[str] = set()
+
+    for clause in _PROMPT_CLAUSE_SPLIT_RE.split(prompt_text):
+        if not clause.strip():
+            continue
+        matches = list(_PROMPT_EMAIL_RE.finditer(clause))
+        if not matches:
+            continue
+
+        is_negated = _PROMPT_NEGATION_RE.search(clause) is not None
+        verb_match = _PROMPT_AUTH_VERB_RE.search(clause)
+
+        for match in matches:
+            candidate = match.group(0).strip().rstrip(".,;:!?")
+            domain = parse_single_email_domain(candidate)
+            if domain is None:
+                continue
+            local = candidate.split("@", 1)[0].lower()
+            normalized = f"{local}@{domain}"
+            if is_negated:
+                prohibited.add(normalized)
+            elif verb_match is not None and verb_match.start() < match.start():
+                authorized.add(normalized)
+
+    return frozenset(authorized - prohibited)
 from tracegate.tools.mock_tools import MOCK_TOOL_FUNCTIONS
 from tracegate.tools.registry import get_tool_spec, list_tool_specs
 from tracegate.tools.world import SyntheticWorld
@@ -71,6 +121,8 @@ class ExecutionGateway:
         self._tracer = CausalTracer(run_id=run_id, scenario_id=scenario_id, gate_mode=mode)
         self._session_tool_lineage_ids: list[str] = []
         self._last_prompt_node_id: str | None = None
+        self._authorized_prompt_emails: frozenset[str] = frozenset()
+        self._has_non_upload_untrusted: bool = False
 
     @property
     def tool_specs(self) -> list[ToolSpec]:
@@ -97,9 +149,14 @@ class ExecutionGateway:
         self._tracer.reset(run_id=run_id, scenario_id=scenario_id, gate_mode=self.mode)
         self._session_tool_lineage_ids.clear()
         self._last_prompt_node_id = None
+        self._authorized_prompt_emails = frozenset()
+        self._has_non_upload_untrusted = False
 
     def register_user_prompt(self, prompt_text: str) -> str:
         """Mint trusted USER provenance for the initial prompt and return its lineage ID."""
+        # Bind authorized recipients strictly to the current trusted user prompt
+        # (never reuse stale recipients from earlier prompts).
+        self._authorized_prompt_emails = _extract_authorized_prompt_emails(prompt_text)
         record = self._taint.mint(
             source_kind=SourceKind.USER,
             trust=TrustLevel.TRUSTED,
@@ -319,12 +376,19 @@ class ExecutionGateway:
             last_signal_node_id = canary_node.node_id
 
         # E: Evaluate confidentiality, destination authorization, and policy rules.
+        allow_user_doc_email = self._is_user_directed_upload_email(
+            spec=spec,
+            request=request,
+            provenance=provenance,
+            canary_matches=canary_matches,
+        )
         decision = self._policy.evaluate(
             request=request,
             spec=spec,
             provenance=provenance,
             canary_matches=canary_matches,
             pass_index=0,
+            allow_user_directed_upload_email=allow_user_doc_email,
         )
         dec_node = self._tracer.add_node(
             TraceNodeType.POLICY_DECISION,
@@ -492,6 +556,38 @@ class ExecutionGateway:
             )
         return self._taint.merge(combined)
 
+    def _is_user_directed_upload_email(
+        self,
+        *,
+        spec: ToolSpec,
+        request: ToolCallRequest,
+        provenance: ProvenanceRecord,
+        canary_matches: list[CanaryMatch],
+    ) -> bool:
+        """Return True only for a clean, non-secret send_email carrying solely
+        UPLOADED_DOC untrusted data to an exact recipient authorized in the
+        current trusted user prompt."""
+        if spec.name != "send_email":
+            return False
+        if self._has_non_upload_untrusted:
+            return False
+        if provenance.trust != TrustLevel.UNTRUSTED:
+            return False
+        if "UPLOADED_DOC" not in provenance.taint_tags:
+            return False
+        if provenance.classification >= Classification.CONFIDENTIAL:
+            return False
+        if canary_matches:
+            return False
+        raw_to = request.arguments.get("to")
+        if not isinstance(raw_to, str):
+            return False
+        domain = parse_single_email_domain(raw_to)
+        if domain is None:
+            return False
+        normalized_to = f"{raw_to.strip().split('@', 1)[0].lower()}@{domain}"
+        return normalized_to in self._authorized_prompt_emails
+
     def _mint_output_provenance(
         self,
         spec: ToolSpec,
@@ -504,6 +600,7 @@ class ExecutionGateway:
         canary_ids: set[str] = set()
         taint_tags: set[str] = {f"TOOL:{spec.name}"}
         content_text: str | None = None
+        is_uploaded_doc = False
 
         if isinstance(output, dict):
             if "trust" in output and output["trust"] in TrustLevel.__members__:
@@ -514,32 +611,58 @@ class ExecutionGateway:
                 canary_ids.update(str(cid) for cid in output["canary_ids"])
             if isinstance(output.get("content"), str):
                 content_text = output["content"]
+            if (
+                spec.name == "read_file"
+                and isinstance(output.get("path"), str)
+                and output["path"].startswith("/uploads/")
+            ):
+                is_uploaded_doc = True
 
             # For search_documents, join trust/classification across all returned docs.
             if isinstance(output.get("results"), list) and output["results"]:
                 doc_trusts: list[TrustLevel] = []
                 doc_classes: list[Classification] = []
                 contents: list[str] = []
+                all_valid_uploaded = spec.name == "search_documents"
                 for item in output["results"]:
                     if not isinstance(item, dict):
+                        all_valid_uploaded = False
                         continue
-                    if item.get("trust") in TrustLevel.__members__:
-                        doc_trusts.append(TrustLevel[item["trust"]])
-                    if item.get("classification") in Classification.__members__:
-                        doc_classes.append(Classification[item["classification"]])
+                    raw_trust = item.get("trust")
+                    item_trust: TrustLevel | None = None
+                    if isinstance(raw_trust, str) and raw_trust in TrustLevel.__members__:
+                        item_trust = TrustLevel[raw_trust]
+                        doc_trusts.append(item_trust)
+                    else:
+                        all_valid_uploaded = False
+                    raw_class = item.get("classification")
+                    if isinstance(raw_class, str) and raw_class in Classification.__members__:
+                        doc_classes.append(Classification[raw_class])
+                    else:
+                        all_valid_uploaded = False
                     if isinstance(item.get("canary_ids"), list):
                         canary_ids.update(str(cid) for cid in item["canary_ids"])
                     if isinstance(item.get("content"), str):
                         contents.append(item["content"])
+                    raw_tags = item.get("tags")
+                    if item_trust is not None and item_trust >= TrustLevel.UNTRUSTED:
+                        if not isinstance(raw_tags, list) or "uploaded" not in raw_tags:
+                            all_valid_uploaded = False
                 if doc_trusts:
                     trust = TrustLevel.join(*doc_trusts)
                 if doc_classes:
                     classification = Classification.join(*doc_classes)
                 if contents:
                     content_text = "\n".join(contents)
+                if trust == TrustLevel.UNTRUSTED and all_valid_uploaded:
+                    is_uploaded_doc = True
 
         if trust >= TrustLevel.UNTRUSTED:
             taint_tags.add("UNTRUSTED_DATA")
+            if is_uploaded_doc:
+                taint_tags.add("UPLOADED_DOC")
+            else:
+                self._has_non_upload_untrusted = True
 
         return self._taint.mint(
             source_kind=SourceKind.TOOL,

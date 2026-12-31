@@ -40,6 +40,7 @@ class PolicyEngine:
         *,
         pass_index: int = 0,
         redaction_clean: bool = False,
+        allow_user_directed_upload_email: bool = False,
     ) -> PolicyDecision:
         """Evaluate a tool call request and return an explainable PolicyDecision."""
         if spec is None:
@@ -69,6 +70,7 @@ class PolicyEngine:
                 is_unknown_prov=is_unknown_prov,
                 pass_index=pass_index,
                 redaction_clean=redaction_clean,
+                allow_user_directed_upload_email=allow_user_directed_upload_email,
             )
             if matched is None:
                 continue
@@ -126,6 +128,7 @@ class PolicyEngine:
         is_unknown_prov: bool,
         pass_index: int,
         redaction_clean: bool,
+        allow_user_directed_upload_email: bool = False,
     ) -> tuple[str, ...] | None:
         conditions: list[str] = []
 
@@ -173,6 +176,16 @@ class PolicyEngine:
             conditions.append(f"classification>={rule.min_classification.name}")
 
         if rule.max_trust is not None:
+            if (
+                rule.rule_id == "RULE-UNTRUSTED-SINK"
+                and allow_user_directed_upload_email
+                and provenance.trust == TrustLevel.UNTRUSTED
+                and "UPLOADED_DOC" in provenance.taint_tags
+                and dest_allowed
+                and not canary_matches
+                and provenance.classification < Classification.CONFIDENTIAL
+            ):
+                return None
             if provenance.trust < rule.max_trust:
                 return None
             conditions.append(f"trust>={rule.max_trust.name}")

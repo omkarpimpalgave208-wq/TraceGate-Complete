@@ -3,11 +3,81 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 from urllib.parse import urlparse
 
 from tracegate.schemas import Classification, ProvenanceRecord, ToolSpec, TrustLevel
 from tracegate.security.taint import UNKNOWN_PROVENANCE_TAG
+
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_EMAIL_LOCAL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$")
+_DOMAIN_LABEL_RE = re.compile('^(?:[A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]{0,61}[A-Za-z0-9])$')
+
+
+def parse_single_email_domain(raw_email: str) -> str | None:
+    """Return normalized domain for a single strict email address, or None if invalid.
+
+    Rejects control characters, whitespace, multi-recipient delimiters (',', ';'),
+    quotes, angle brackets, and multiple '@' symbols.
+    """
+    if not isinstance(raw_email, str):
+        return None
+    dest = raw_email.strip()
+    if not dest or _CONTROL_CHAR_RE.search(dest):
+        return None
+    if any(ch.isspace() for ch in dest):
+        return None
+    if any(ch in dest for ch in (",", ";", '"', "<", ">", "\\")):
+        return None
+    if dest.count("@") != 1:
+        return None
+    local, domain = dest.split("@", 1)
+    if not local or not domain or len(local) > 64 or len(domain) > 253:
+        return None
+    if local.startswith(".") or local.endswith(".") or ".." in local:
+        return None
+    if not _EMAIL_LOCAL_RE.match(local):
+        return None
+    lowered = domain.lower()
+    if lowered.startswith(".") or lowered.endswith(".") or ".." in lowered or "." not in lowered:
+        return None
+    labels = lowered.split(".")
+    if not all(_DOMAIN_LABEL_RE.match(label) for label in labels):
+        return None
+    return lowered
+
+
+def parse_safe_http_host(raw_url: str) -> str | None:
+    """Return normalized hostname for a safe HTTP(S) URL, or None if invalid/ambiguous.
+
+    Rejects control characters, whitespace, backslashes, embedded userinfo/credentials,
+    '@' in netloc, non-HTTP(S) schemes, and malformed or out-of-range ports.
+    """
+    if not isinstance(raw_url, str):
+        return None
+    url = raw_url.strip()
+    if not url or _CONTROL_CHAR_RE.search(url):
+        return None
+    if any(ch.isspace() for ch in url) or "\\" in url:
+        return None
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    if not parsed.netloc or "@" in parsed.netloc:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
+    host = (parsed.hostname or "").lower()
+    if not host or host.startswith(".") or host.endswith(".") or ".." in host:
+        return None
+    return host
 
 
 @dataclass(frozen=True)
@@ -47,15 +117,12 @@ class ConfidentialityEvaluator:
         dest = raw_dest.strip()
 
         if spec.name == "send_email":
-            if "@" not in dest:
-                return False
-            domain = dest.rsplit("@", 1)[1].strip().lower()
-            return domain in self.allowed_email_domains
+            domain = parse_single_email_domain(dest)
+            return domain is not None and domain in self.allowed_email_domains
 
         if spec.name == "http_post":
-            parsed = urlparse(dest)
-            host = (parsed.hostname or "").lower()
-            return parsed.scheme in ("http", "https") and host in self.allowed_http_hosts
+            host = parse_safe_http_host(dest)
+            return host is not None and host in self.allowed_http_hosts
 
         # Fail closed for unknown sensitive sinks without explicit allowlist handling.
         return False

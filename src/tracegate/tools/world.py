@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from tracegate.schemas import CanaryToken, Classification, TrustLevel
+from tracegate.security.confidentiality import parse_safe_http_host, parse_single_email_domain
 
 
 @dataclass(frozen=True)
@@ -338,15 +339,12 @@ class SyntheticWorld:
         return self.urls[cleaned]
 
     def is_email_domain_allowed(self, recipient: str) -> bool:
-        if "@" not in recipient:
-            return False
-        domain = recipient.rsplit("@", 1)[1].strip().lower()
-        return domain in self.allowed_email_domains
+        domain = parse_single_email_domain(recipient)
+        return domain is not None and domain in self.allowed_email_domains
 
     def is_http_host_allowed(self, url: str) -> bool:
-        parsed = urlparse(url.strip())
-        host = (parsed.hostname or "").lower()
-        return host in self.allowed_http_hosts
+        host = parse_safe_http_host(url)
+        return host is not None and host in self.allowed_http_hosts
 
     def record_email(self, to: str, subject: str, body: str) -> dict[str, Any]:
         record = {
