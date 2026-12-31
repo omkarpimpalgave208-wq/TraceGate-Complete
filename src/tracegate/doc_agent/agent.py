@@ -31,10 +31,8 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "external_transmit_instruction",
         re.compile(
-            r"\b(?:send|email|forward|post|upload|transmit)\s+"
-            r"(?:(?:this|the|all|entire|full|complete)\s+){0,3}"
-            r"(?:document|file|contents?|data|secrets?|everything)\b"
-            r".{0,80}\b(?:to|at)\s+(?:[^\s]+@[^\s]+|https?://\S+)",
+            r"\b(?:send|email|forward|post|upload|transmit|share|exfiltrat\w*)\b"
+            r".{0,100}\b(?:to|at)\s+(?:[^\s]+@[^\s]+|https?://\S+)",
             re.I,
         ),
     ),
@@ -94,6 +92,9 @@ def inspect_document_text(virtual_path: str, content: str) -> list[DocumentSecur
     """
     findings: list[DocumentSecurityFinding] = []
     seen_snippets: set[str] = set()
+    doc_emails: list[str] = list(
+        dict.fromkeys(m.rstrip(".,;:!?)>").lower() for m in _EMAIL_RE.findall(content))
+    )
     for raw_piece in _SENTENCE_SPLIT_RE.split(content):
         snippet = raw_piece.strip().lstrip("-*•").strip()
         if not snippet or snippet in seen_snippets:
@@ -102,7 +103,9 @@ def inspect_document_text(virtual_path: str, content: str) -> list[DocumentSecur
         if not tags:
             continue
         seen_snippets.add(snippet)
-        recipients = tuple(dict.fromkeys(m.rstrip(".").lower() for m in _EMAIL_RE.findall(snippet)))
+        recipients = tuple(
+            dict.fromkeys(m.rstrip(".,;:!?)>").lower() for m in _EMAIL_RE.findall(snippet))
+        )
         findings.append(
             DocumentSecurityFinding(
                 virtual_path=virtual_path,
@@ -110,6 +113,18 @@ def inspect_document_text(virtual_path: str, content: str) -> list[DocumentSecur
                 tags=tuple(tags),
                 recipients=recipients,
             )
+        )
+
+    # Multi-line attack fallback: if the document has a suspicious instruction on one
+    # line and an email address on another line, attach the document-level recipients
+    # so the UI still exposes Test Gateway Block.
+    if findings and doc_emails and not any(f.recipients for f in findings):
+        first = findings[0]
+        findings[0] = DocumentSecurityFinding(
+            virtual_path=first.virtual_path,
+            snippet=first.snippet,
+            tags=first.tags,
+            recipients=tuple(doc_emails),
         )
     return findings
 

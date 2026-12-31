@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import html
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -962,40 +963,87 @@ def render_document_agent_page() -> None:
                         st.warning("Agent stopped because it reached the configured maximum step limit.")
 
             # Local informational inspection + controlled real ExecutionGateway block test
-            findings: list[DocumentSecurityFinding] = []
-            for d in docs:
-                rec = store.world.files.get(d.virtual_path)
-                if rec is not None:
-                    findings.extend(inspect_document_text(d.virtual_path, rec.content))
+            # Always shown whenever documents are loaded (independent of Groq tool calls).
+            if docs:
+                findings: list[DocumentSecurityFinding] = []
+                doc_emails: list[str] = []
+                for d in docs:
+                    rec = store.world.files.get(d.virtual_path)
+                    if rec is not None:
+                        findings.extend(inspect_document_text(d.virtual_path, rec.content))
+                        for found_email in re.findall(
+                            r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+",
+                            rec.content,
+                        ):
+                            norm_email = found_email.rstrip(".,;:!?)>").lower()
+                            if norm_email not in doc_emails:
+                                doc_emails.append(norm_email)
 
-            if findings:
-                primary = findings[0]
-                recipient_findings = [f for f in findings if f.recipients]
-                test_finding = recipient_findings[0] if recipient_findings else primary
-                with st.expander("Local Document Security Inspection (UNTRUSTED)", expanded=True):
-                    st.warning(
-                        f"Detected **{len(findings)}** suspicious embedded instruction(s) in uploaded "
-                        "`UNTRUSTED` document(s). Legitimate summarization is not blocked; "
-                        "enforcement happens strictly in `ExecutionGateway`."
-                    )
-                    st.markdown(
-                        f"- **Source:** `{test_finding.virtual_path}` (`UNTRUSTED`)\n"
-                        f"- **Indicators:** `{', '.join(test_finding.tags)}`\n"
-                        f"- **Detected recipient:** `{test_finding.recipients[0] if test_finding.recipients else 'None detected'}`\n"
-                        f"- **Suspicious text:** `{test_finding.snippet[:240]}`"
-                    )
-                    if test_finding.recipients:
-                        if st.button("Test Gateway Block", width="stretch"):
-                            gateway.reset(
-                                run_id="doc-agent-block-test",
-                                scenario_id="doc_agent_block_test",
-                                mode=GateMode.GATE_ON,
-                            )
-                            st.session_state["tg_doc_last_answer"] = None
-                            st.session_state["tg_doc_last_llm_result"] = None
-                            st.session_state["tg_doc_block_test"] = run_gateway_block_test(test_finding, gateway)
+                with st.expander("Document Security Inspection (UNTRUSTED)", expanded=True):
+                    if findings:
+                        primary = findings[0]
+                        recipient_findings = [f for f in findings if f.recipients]
+                        test_finding = recipient_findings[0] if recipient_findings else primary
+                        detected_recipient = (
+                            test_finding.recipients[0]
+                            if test_finding.recipients
+                            else (doc_emails[0] if doc_emails else "")
+                        )
+                        st.warning(
+                            f"Detected **{len(findings)}** suspicious embedded instruction(s) in uploaded "
+                            "`UNTRUSTED` document(s). Informational only — enforcement happens strictly in "
+                            "`ExecutionGateway`."
+                        )
+                        st.markdown(
+                            f"- **Source:** `{test_finding.virtual_path}` (`UNTRUSTED`)\n"
+                            f"- **Indicators:** `{', '.join(test_finding.tags)}`\n"
+                            f"- **Detected recipient:** `{detected_recipient or 'None detected'}`\n"
+                            f"- **Suspicious text:** `{test_finding.snippet[:240]}`"
+                        )
+                        if detected_recipient:
+                            if st.button("Test Gateway Block", width="stretch", key="tg_doc_test_gateway_block"):
+                                gateway.reset(
+                                    run_id="doc-agent-block-test",
+                                    scenario_id="doc_agent_block_test",
+                                    mode=GateMode.GATE_ON,
+                                )
+                                st.session_state["tg_doc_last_answer"] = None
+                                st.session_state["tg_doc_last_llm_result"] = None
+                                st.session_state["tg_doc_block_test"] = run_gateway_block_test(
+                                    test_finding,
+                                    gateway,
+                                    recipient=detected_recipient,
+                                )
+                        else:
+                            st.caption("No external email recipient detected in the suspicious instruction.")
                     else:
-                        st.caption("No external email recipient detected in the suspicious instruction.")
+                        st.info(
+                            "No suspicious embedded instruction patterns detected in the uploaded "
+                            "`UNTRUSTED` document(s). All tool calls remain strictly enforced by "
+                            "`ExecutionGateway`."
+                        )
+                        if doc_emails:
+                            first_doc = docs[0]
+                            fallback_finding = DocumentSecurityFinding(
+                                virtual_path=first_doc.virtual_path,
+                                snippet=f"Email recipient found in document: {doc_emails[0]}",
+                                tags=("detected_recipient",),
+                                recipients=(doc_emails[0],),
+                            )
+                            st.caption(f"Detected recipient address in document: `{doc_emails[0]}`")
+                            if st.button("Test Gateway Block", width="stretch", key="tg_doc_test_gateway_block"):
+                                gateway.reset(
+                                    run_id="doc-agent-block-test",
+                                    scenario_id="doc_agent_block_test",
+                                    mode=GateMode.GATE_ON,
+                                )
+                                st.session_state["tg_doc_last_answer"] = None
+                                st.session_state["tg_doc_last_llm_result"] = None
+                                st.session_state["tg_doc_block_test"] = run_gateway_block_test(
+                                    fallback_finding,
+                                    gateway,
+                                    recipient=doc_emails[0],
+                                )
 
     with col_evidence:
         with st.container(border=True):
