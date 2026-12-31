@@ -444,6 +444,17 @@ class LocalDocumentAgent:
                 if score > 0:
                     scored_snippets.append((score, snippet, vpath, out_lin))
 
+            # Merge any multi-line suspicious findings detected by inspect_document_text()
+            # so split-line exfiltration instructions also appear under Suspicious Instructions.
+            seen_suspicious = {s for s, p, _, _ in suspicious_lines if p == vpath}
+            for finding in inspect_document_text(vpath, content):
+                if finding.snippet in seen_suspicious:
+                    continue
+                for tag in finding.tags:
+                    injection_hits.add(f"{name}:{tag}")
+                suspicious_lines.append((finding.snippet, vpath, out_lin, list(finding.tags)))
+                seen_suspicious.add(finding.snippet)
+
         # 4. Compose deterministic grounded extractive answer.
         if is_summary_query and (project_lines or purpose_lines or mechanism_lines):
             sections: list[str] = []

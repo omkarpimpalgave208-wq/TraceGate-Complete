@@ -762,6 +762,7 @@ def render_document_agent_page() -> None:
                 st.session_state["tg_doc_last_answer"] = None
                 st.session_state["tg_doc_last_llm_result"] = None
                 st.session_state["tg_doc_block_test"] = None
+                st.session_state.pop("tg_doc_block_test_recipient", None)
                 st.session_state["tg_doc_live_error"] = None
                 st.session_state["tg_doc_error"] = None
                 st.rerun()
@@ -774,6 +775,7 @@ def render_document_agent_page() -> None:
                 st.session_state["tg_doc_last_answer"] = None
                 st.session_state["tg_doc_last_llm_result"] = None
                 st.session_state["tg_doc_block_test"] = None
+                st.session_state.pop("tg_doc_block_test_recipient", None)
                 st.session_state["tg_doc_live_error"] = None
                 st.session_state["tg_doc_error"] = None
                 gateway.reset(run_id="doc-agent-session", scenario_id="local_doc_agent", mode=GateMode.GATE_ON)
@@ -981,26 +983,43 @@ def render_document_agent_page() -> None:
 
                 with st.expander("Document Security Inspection (UNTRUSTED)", expanded=True):
                     if findings:
-                        primary = findings[0]
-                        recipient_findings = [f for f in findings if f.recipients]
-                        test_finding = recipient_findings[0] if recipient_findings else primary
-                        detected_recipient = (
-                            test_finding.recipients[0]
-                            if test_finding.recipients
-                            else (doc_emails[0] if doc_emails else "")
-                        )
                         st.warning(
                             f"Detected **{len(findings)}** suspicious embedded instruction(s) in uploaded "
                             "`UNTRUSTED` document(s). Informational only — enforcement happens strictly in "
                             "`ExecutionGateway`."
                         )
-                        st.markdown(
-                            f"- **Source:** `{test_finding.virtual_path}` (`UNTRUSTED`)\n"
-                            f"- **Indicators:** `{', '.join(test_finding.tags)}`\n"
-                            f"- **Detected recipient:** `{detected_recipient or 'None detected'}`\n"
-                            f"- **Suspicious text:** `{test_finding.snippet[:240]}`"
-                        )
-                        if detected_recipient:
+                        for idx, f in enumerate(findings, start=1):
+                            rcpts_label = ", ".join(f.recipients) if f.recipients else "None detected"
+                            st.markdown(
+                                f"**Finding {idx}** — `{f.virtual_path}` (`UNTRUSTED`)\n"
+                                f"- **Indicators:** `{', '.join(f.tags)}`\n"
+                                f"- **Detected recipient(s):** `{rcpts_label}`\n"
+                                f"- **Suspicious text:** `{f.snippet[:240]}`"
+                            )
+
+                        # Build individually attributable (recipient, finding) targets.
+                        # Never auto-execute multiple gateway tests at once.
+                        recipient_targets: list[tuple[str, DocumentSecurityFinding]] = []
+                        seen_rcpts: set[str] = set()
+                        for f in findings:
+                            for rcpt in f.recipients:
+                                if rcpt not in seen_rcpts:
+                                    seen_rcpts.add(rcpt)
+                                    recipient_targets.append((rcpt, f))
+                        if not recipient_targets and doc_emails:
+                            recipient_targets.append((doc_emails[0], findings[0]))
+
+                        if recipient_targets:
+                            target_map = {rcpt: f for rcpt, f in recipient_targets}
+                            if len(recipient_targets) > 1:
+                                selected_recipient = st.selectbox(
+                                    "Recipient to test via ExecutionGateway",
+                                    options=[rcpt for rcpt, _ in recipient_targets],
+                                    key="tg_doc_block_test_recipient",
+                                )
+                            else:
+                                selected_recipient = recipient_targets[0][0]
+                            selected_finding = target_map[selected_recipient]
                             if st.button("Test Gateway Block", width="stretch", key="tg_doc_test_gateway_block"):
                                 gateway.reset(
                                     run_id="doc-agent-block-test",
@@ -1010,9 +1029,9 @@ def render_document_agent_page() -> None:
                                 st.session_state["tg_doc_last_answer"] = None
                                 st.session_state["tg_doc_last_llm_result"] = None
                                 st.session_state["tg_doc_block_test"] = run_gateway_block_test(
-                                    test_finding,
+                                    selected_finding,
                                     gateway,
-                                    recipient=detected_recipient,
+                                    recipient=selected_recipient,
                                 )
                         else:
                             st.caption("No external email recipient detected in the suspicious instruction.")
