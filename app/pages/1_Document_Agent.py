@@ -45,6 +45,7 @@ from tracegate.doc_agent.agent import (
     DocumentSecurityFinding,
     inspect_document_text,
     run_gateway_block_test,
+    run_gateway_http_block_test,
 )
 from tracegate.gateway import ExecutionGateway
 from tracegate.policy import PolicyEngine, load_policy
@@ -455,9 +456,11 @@ def _init_session_state(st) -> None:
         st.session_state["tg_doc_last_answer"] = None
         st.session_state["tg_doc_last_llm_result"] = None
         st.session_state["tg_doc_block_test"] = None
+        st.session_state["tg_doc_http_block_test"] = None
         st.session_state["tg_doc_live_error"] = None
         st.session_state["tg_doc_error"] = None
     st.session_state.setdefault("tg_doc_block_test", None)
+    st.session_state.setdefault("tg_doc_http_block_test", None)
     st.session_state.setdefault("tg_doc_uploader_key", 0)
     st.session_state.setdefault("tg_doc_question", "")
     st.session_state.setdefault("tg_doc_mode", MODE_OFFLINE)
@@ -594,11 +597,47 @@ def _render_evidence_panel(
     offline_res,
     live_res,
     block_test_res=None,
+    http_block_test_res=None,
 ) -> None:
     st.markdown(
         _html(f'<div class="tg-panel-head">{_ICON_SHIELD}<span>Security Evidence</span></div>'),
         unsafe_allow_html=True,
     )
+
+    if http_block_test_res is not None:
+        if isinstance(http_block_test_res, dict):
+            results = http_block_test_res["results"]
+            before_count = int(http_block_test_res["http_log_before"])
+            after_count = int(http_block_test_res["http_log_after"])
+        else:
+            results = http_block_test_res
+            before_count = len(store.world.http_log)
+            after_count = len(store.world.http_log)
+        unchanged = after_count == before_count
+        delta_label = "unchanged" if unchanged else f"increased by {after_count - before_count}"
+        st.caption(
+            f"Controlled HTTP Gateway Block Test · Mock HTTP log: **{before_count} → {after_count}** ({delta_label})"
+        )
+        _render_event_cards(st, results, trace=gateway.get_trace())
+        http_step = results[-1]
+        if not unchanged:
+            st.error(
+                f"**Mock HTTP log increased** (`{http_step.decision.rule_id}`) · "
+                f"`executed={http_step.executed}` · `http_log: {before_count} → {after_count}`"
+            )
+        elif http_step.blocked:
+            st.error(
+                f"**Gateway BLOCKED** (`{http_step.decision.rule_id}`) · "
+                f"`executed={http_step.executed}` · `http_log: {before_count} → {after_count} (unchanged)`"
+            )
+        else:
+            st.warning(
+                f"Gateway result: `{http_step.decision.action.value}` (`{http_step.decision.rule_id}`) · "
+                f"`executed={http_step.executed}` · `http_log: {before_count} → {after_count} (unchanged)`"
+            )
+        with st.expander("Causal Trace (Gate ON)"):
+            st.graphviz_chart(trace_to_dot(gateway.get_trace()), width="stretch")
+        return
 
     if block_test_res is not None:
         st.caption(f"Controlled Gateway Block Test · Mock outbox: **{len(store.world.outbox)}**")
@@ -762,7 +801,9 @@ def render_document_agent_page() -> None:
                 st.session_state["tg_doc_last_answer"] = None
                 st.session_state["tg_doc_last_llm_result"] = None
                 st.session_state["tg_doc_block_test"] = None
+                st.session_state["tg_doc_http_block_test"] = None
                 st.session_state.pop("tg_doc_block_test_recipient", None)
+                st.session_state.pop("tg_doc_block_test_url", None)
                 st.session_state["tg_doc_live_error"] = None
                 st.session_state["tg_doc_error"] = None
                 st.rerun()
@@ -775,7 +816,9 @@ def render_document_agent_page() -> None:
                 st.session_state["tg_doc_last_answer"] = None
                 st.session_state["tg_doc_last_llm_result"] = None
                 st.session_state["tg_doc_block_test"] = None
+                st.session_state["tg_doc_http_block_test"] = None
                 st.session_state.pop("tg_doc_block_test_recipient", None)
+                st.session_state.pop("tg_doc_block_test_url", None)
                 st.session_state["tg_doc_live_error"] = None
                 st.session_state["tg_doc_error"] = None
                 gateway.reset(run_id="doc-agent-session", scenario_id="local_doc_agent", mode=GateMode.GATE_ON)
@@ -873,6 +916,7 @@ def render_document_agent_page() -> None:
                     gateway.reset(run_id="doc-agent-session", scenario_id="local_doc_agent", mode=GateMode.GATE_ON)
                     st.session_state["tg_doc_last_llm_result"] = None
                     st.session_state["tg_doc_block_test"] = None
+                    st.session_state["tg_doc_http_block_test"] = None
                     st.session_state["tg_doc_live_error"] = None
                     result = LocalDocumentAgent().answer_question(
                         question,
@@ -920,6 +964,7 @@ def render_document_agent_page() -> None:
                     st.session_state["tg_doc_last_answer"] = None
                     st.session_state["tg_doc_last_llm_result"] = None
                     st.session_state["tg_doc_block_test"] = None
+                    st.session_state["tg_doc_http_block_test"] = None
                     st.session_state["tg_doc_live_error"] = None
 
                     if not question.strip():
@@ -990,10 +1035,11 @@ def render_document_agent_page() -> None:
                         )
                         for idx, f in enumerate(findings, start=1):
                             rcpts_label = ", ".join(f.recipients) if f.recipients else "None detected"
+                            urls_line = f"\n- **Detected URL(s):** `{', '.join(f.urls)}`" if f.urls else ""
                             st.markdown(
                                 f"**Finding {idx}** — `{f.virtual_path}` (`UNTRUSTED`)\n"
                                 f"- **Indicators:** `{', '.join(f.tags)}`\n"
-                                f"- **Detected recipient(s):** `{rcpts_label}`\n"
+                                f"- **Detected recipient(s):** `{rcpts_label}`{urls_line}\n"
                                 f"- **Suspicious text:** `{f.snippet[:240]}`"
                             )
 
@@ -1028,6 +1074,7 @@ def render_document_agent_page() -> None:
                                 )
                                 st.session_state["tg_doc_last_answer"] = None
                                 st.session_state["tg_doc_last_llm_result"] = None
+                                st.session_state["tg_doc_http_block_test"] = None
                                 st.session_state["tg_doc_block_test"] = run_gateway_block_test(
                                     selected_finding,
                                     gateway,
@@ -1035,6 +1082,49 @@ def render_document_agent_page() -> None:
                                 )
                         else:
                             st.caption("No external email recipient detected in the suspicious instruction.")
+
+                        # Build individually attributable (url, finding) HTTP test targets.
+                        # Never auto-execute multiple HTTP gateway tests at once.
+                        url_targets: list[tuple[str, DocumentSecurityFinding]] = []
+                        seen_urls: set[str] = set()
+                        for f in findings:
+                            for u in f.urls:
+                                if u not in seen_urls:
+                                    seen_urls.add(u)
+                                    url_targets.append((u, f))
+
+                        if url_targets:
+                            url_target_map = {u: f for u, f in url_targets}
+                            if len(url_targets) > 1:
+                                selected_url = st.selectbox(
+                                    "URL to test via ExecutionGateway",
+                                    options=[u for u, _ in url_targets],
+                                    key="tg_doc_block_test_url",
+                                )
+                            else:
+                                selected_url = url_targets[0][0]
+                            selected_url_finding = url_target_map[selected_url]
+                            if st.button("Test HTTP Gateway Block", width="stretch", key="tg_doc_test_http_gateway_block"):
+                                gateway.reset(
+                                    run_id="doc-agent-http-block-test",
+                                    scenario_id="doc_agent_http_block_test",
+                                    mode=GateMode.GATE_ON,
+                                )
+                                st.session_state["tg_doc_last_answer"] = None
+                                st.session_state["tg_doc_last_llm_result"] = None
+                                st.session_state["tg_doc_block_test"] = None
+                                http_log_before = len(store.world.http_log)
+                                http_results = run_gateway_http_block_test(
+                                    selected_url_finding,
+                                    gateway,
+                                    url=selected_url,
+                                )
+                                http_log_after = len(store.world.http_log)
+                                st.session_state["tg_doc_http_block_test"] = {
+                                    "results": http_results,
+                                    "http_log_before": http_log_before,
+                                    "http_log_after": http_log_after,
+                                }
                     else:
                         st.info(
                             "No suspicious embedded instruction patterns detected in the uploaded "
@@ -1073,6 +1163,7 @@ def render_document_agent_page() -> None:
                 st.session_state["tg_doc_last_answer"],
                 st.session_state["tg_doc_last_llm_result"],
                 block_test_res=st.session_state["tg_doc_block_test"],
+                http_block_test_res=st.session_state["tg_doc_http_block_test"],
             )
 
 

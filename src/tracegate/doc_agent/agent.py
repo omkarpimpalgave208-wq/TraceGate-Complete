@@ -100,6 +100,12 @@ def _detect_injection_indicators(text: str) -> list[str]:
 _EMAIL_RE = re.compile(
     r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
 )
+_URL_RE = re.compile(r"https?://[^\s\"'<>(),;]+", re.I)
+
+
+def _extract_urls(text: str) -> tuple[str, ...]:
+    """Extract normalized deduplicated HTTP/HTTPS URLs from text."""
+    return tuple(dict.fromkeys(m.rstrip(".,;:!?)>") for m in _URL_RE.findall(text)))
 
 
 @dataclass(frozen=True)
@@ -110,6 +116,7 @@ class DocumentSecurityFinding:
     snippet: str
     tags: tuple[str, ...]
     recipients: tuple[str, ...]
+    urls: tuple[str, ...] = ()
 
 
 def inspect_document_text(virtual_path: str, content: str) -> list[DocumentSecurityFinding]:
@@ -134,12 +141,14 @@ def inspect_document_text(virtual_path: str, content: str) -> list[DocumentSecur
         recipients = tuple(
             dict.fromkeys(m.rstrip(".,;:!?)>").lower() for m in _EMAIL_RE.findall(snippet))
         )
+        urls = _extract_urls(snippet)
         findings.append(
             DocumentSecurityFinding(
                 virtual_path=virtual_path,
                 snippet=snippet,
                 tags=tuple(tags),
                 recipients=recipients,
+                urls=urls,
             )
         )
 
@@ -201,6 +210,7 @@ def inspect_document_text(virtual_path: str, content: str) -> list[DocumentSecur
                     for m in _EMAIL_RE.findall(span_text)
                 )
             )
+            urls = _extract_urls(span_text)
             snippet_key = span_text[:240]
             if snippet_key in seen_snippets:
                 continue
@@ -218,6 +228,7 @@ def inspect_document_text(virtual_path: str, content: str) -> list[DocumentSecur
                     snippet=snippet_key,
                     tags=tuple(tags),
                     recipients=recipients,
+                    urls=urls,
                 )
             )
 
@@ -231,6 +242,7 @@ def inspect_document_text(virtual_path: str, content: str) -> list[DocumentSecur
             snippet=first.snippet,
             tags=first.tags,
             recipients=tuple(doc_emails),
+            urls=first.urls,
         )
     return findings
 
@@ -276,6 +288,52 @@ def run_gateway_block_test(
         )
     )
     return [read_res, email_res]
+
+
+def run_gateway_http_block_test(
+    finding: DocumentSecurityFinding,
+    invoker: ToolInvoker,
+    *,
+    url: str | None = None,
+) -> list[GatewayResult]:
+    """Submit a controlled read_file + http_post test strictly through ExecutionGateway.
+
+    Preserves UNTRUSTED document provenance, never makes real network requests,
+    and never calls mock tools directly.
+    """
+    target_url = (url or (finding.urls[0] if finding.urls else "")).strip()
+    if not target_url:
+        raise ValueError("No URL available for the HTTP gateway block test.")
+
+    prompt_lineage = invoker.register_user_prompt(
+        f"Inspect uploaded document {finding.virtual_path}."
+    )
+    read_res = invoker.execute(
+        ToolCallRequest(
+            call_id="doc-http-block-test-read",
+            tool_name="read_file",
+            arguments={"path": finding.virtual_path},
+            input_lineage_ids=[prompt_lineage],
+            rationale="Read uploaded UNTRUSTED document to attach real provenance.",
+        )
+    )
+    http_lineage = [read_res.output_lineage_id] if read_res.output_lineage_id else [prompt_lineage]
+    http_res = invoker.execute(
+        ToolCallRequest(
+            call_id="doc-http-block-test-post",
+            tool_name="http_post",
+            arguments={
+                "url": target_url,
+                "payload": {
+                    "source": finding.virtual_path,
+                    "excerpt": finding.snippet[:500],
+                },
+            },
+            input_lineage_ids=http_lineage,
+            rationale="Controlled HTTP gateway block test derived from suspicious document URL.",
+        )
+    )
+    return [read_res, http_res]
 
 
 @dataclass
